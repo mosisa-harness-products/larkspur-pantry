@@ -7,5 +7,6 @@
   "refund_settlement_days": 5,
   "payments_retry_escalate_minutes": 15,
   "unanswered_escalate_hours": 24,
-  "packing_report_due": "Monday 09:00 Irish time"
+  "packing_report_due": "Monday 09:00 Irish time",
+  "reply_signature": "The Larkspur Pantry team"
 }

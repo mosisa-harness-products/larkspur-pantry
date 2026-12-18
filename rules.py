@@ -225,13 +225,13 @@ def _handle_ticket_created(facts, config):
     # Non-office intents
     if intent == "skip":
         consecutive = facts.get("consecutive_skips_pauses", 0)
-        if consecutive >= config.get("max_consecutive_skips_pauses", 4):
+        if consecutive > config.get("max_consecutive_skips_pauses", 4):
             return _escalate(
                 ["R14", "R13"],
                 "Exceeds max consecutive skips/pauses; hand off to customer care.",
                 f"escalate:{ticket_id}"
             )
-        rules = ["R1", "R7"]
+        rules = ["R1", "R7", "R18"]
         reason = "Skip before cutoff applies to next box." if not after_cutoff else "Skip after cutoff applies to following week."
         return _apply_change(
             rules,
@@ -242,13 +242,13 @@ def _handle_ticket_created(facts, config):
 
     elif intent == "pause":
         consecutive = facts.get("consecutive_skips_pauses", 0)
-        if consecutive >= config.get("max_consecutive_skips_pauses", 4):
+        if consecutive > config.get("max_consecutive_skips_pauses", 4):
             return _escalate(
                 ["R14", "R13"],
                 "Exceeds max consecutive skips/pauses; hand off to customer care.",
                 f"escalate:{ticket_id}"
             )
-        rules = ["R1", "R7"]
+        rules = ["R1", "R7", "R18"]
         reason = "Pause before cutoff applies to next box." if not after_cutoff else "Pause after cutoff applies to following week."
         return _apply_change(
             rules,
