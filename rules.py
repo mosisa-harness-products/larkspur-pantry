@@ -416,12 +416,29 @@ def _handle_approval_decided(facts, config):
                 idempotency_key=f"change:{approval_id}:{ticket_id}:{order_id}"
             )
     else:  # rejected
-        return _no_action(
-            ["R4", "R20"],
-            "Approval rejected; no action taken.",
-            f"rejected:{approval_id}",
-            status="closed"
-        )
+        if intent == "missing_item":
+            return _no_action(
+                ["R2", "R16"],
+                "Approval rejected; no refund issued.",
+                f"rejected:{approval_id}",
+                amount=0.0,
+                status="closed"
+            )
+        elif intent == "spoiled_item":
+            return _no_action(
+                ["R3", "R16"],
+                "Approval rejected; no credit issued.",
+                f"rejected:{approval_id}",
+                amount=0.0,
+                status="closed"
+            )
+        else:
+            return _no_action(
+                ["R4", "R20"],
+                "Approval rejected; no action taken.",
+                f"rejected:{approval_id}",
+                status="closed"
+            )
 
 def _handle_refund_settled(facts, config):
     if facts.get("already_processed"):
