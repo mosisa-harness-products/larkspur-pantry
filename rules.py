@@ -2,10 +2,12 @@ from decimal import Decimal, ROUND_HALF_UP
 import frame_dates as dates
 from frame_facts import missing_required
 
+
 def _money(value):
     if value is None:
         return None
     return float(Decimal(str(value)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+
 
 def _no_money_outcome(rules, reason, status="solved", reply_text=None, idempotency_key=None):
     return {
@@ -21,6 +23,7 @@ def _no_money_outcome(rules, reason, status="solved", reply_text=None, idempoten
         "idempotency_key": idempotency_key,
     }
 
+
 def _apply_change(rules, reason, status="solved", reply_text=None, idempotency_key=None, amount=None):
     return {
         "action": "apply_change",
@@ -34,6 +37,7 @@ def _apply_change(rules, reason, status="solved", reply_text=None, idempotency_k
         "approver_id": None,
         "idempotency_key": idempotency_key,
     }
+
 
 def _request_approval(rules, amount, reason, idempotency_key, approval_channel="#office-orders", approver_id="tomas"):
     return {
@@ -49,6 +53,7 @@ def _request_approval(rules, amount, reason, idempotency_key, approval_channel="
         "idempotency_key": idempotency_key,
     }
 
+
 def _issue_refund(rules, amount, reason, idempotency_key, status="solved", reply_text=None):
     return {
         "action": "issue_refund",
@@ -62,6 +67,7 @@ def _issue_refund(rules, amount, reason, idempotency_key, status="solved", reply
         "approver_id": None,
         "idempotency_key": idempotency_key,
     }
+
 
 def _issue_credit(rules, amount, reason, idempotency_key, status="solved", reply_text=None):
     return {
@@ -77,6 +83,7 @@ def _issue_credit(rules, amount, reason, idempotency_key, status="solved", reply
         "idempotency_key": idempotency_key,
     }
 
+
 def _ask_customer(rules, reason, idempotency_key, reply_text=None):
     return {
         "action": "ask_customer",
@@ -90,6 +97,7 @@ def _ask_customer(rules, reason, idempotency_key, reply_text=None):
         "approver_id": None,
         "idempotency_key": idempotency_key,
     }
+
 
 def _escalate(rules, reason, idempotency_key):
     return {
@@ -105,6 +113,7 @@ def _escalate(rules, reason, idempotency_key):
         "idempotency_key": idempotency_key,
     }
 
+
 def _merge_duplicate(rules, reason, idempotency_key):
     return {
         "action": "merge_duplicate",
@@ -118,6 +127,7 @@ def _merge_duplicate(rules, reason, idempotency_key):
         "approver_id": None,
         "idempotency_key": idempotency_key,
     }
+
 
 def _file_report(rules, reason, idempotency_key):
     return {
@@ -133,6 +143,7 @@ def _file_report(rules, reason, idempotency_key):
         "idempotency_key": idempotency_key,
     }
 
+
 def _ignore_duplicate(rules, reason, idempotency_key):
     return {
         "action": "ignore_duplicate",
@@ -147,6 +158,7 @@ def _ignore_duplicate(rules, reason, idempotency_key):
         "idempotency_key": idempotency_key,
     }
 
+
 def _no_action(rules, reason, idempotency_key, amount=None, status="solved"):
     return {
         "action": "no_action",
@@ -160,6 +172,7 @@ def _no_action(rules, reason, idempotency_key, amount=None, status="solved"):
         "approver_id": None,
         "idempotency_key": idempotency_key,
     }
+
 
 def _handle_ticket_created(facts, config):
     # Duplicate handling first
@@ -204,15 +217,15 @@ def _handle_ticket_created(facts, config):
             amount = _money(facts.get("meal_price"))
         elif intent == "spoiled_item" and facts.get("has_photo"):
             amount = _money(facts.get("meal_price"))
-        
+
         rules = ["R4", "R20"]
         if after_cutoff:
             rules.append("R21")
-        
+
         reason = "Office order change needs Tomás approval in #office-orders."
         if after_cutoff:
             reason += " Change applies to following week."
-        
+
         return _request_approval(
             rules,
             amount,
@@ -353,106 +366,110 @@ def _handle_ticket_created(facts, config):
             reply_text="Could you clarify? The Larkspur Pantry team"
         )
 
+
 def _handle_approval_decided(facts, config):
-    # Duplicate check
+    # Duplicate / contradiction handling
     if facts.get("already_processed"):
         return _ignore_duplicate(
             ["R10"],
             "Duplicate approval event ignored.",
-            f"approval:{facts.get('approval_id')}:{facts.get('decision')}"
+            f"duplicate:{facts.get('approval_id')}"
         )
-
-    # Contradiction check
-    previous = facts.get("previous_decision")
-    if previous is not None and previous != facts.get("decision"):
+    if facts.get("previous_decision") is not None and facts.get("previous_decision") != facts.get("decision"):
         return _escalate(
             ["R13"],
-            "Contradictory approval decision; escalate.",
-            f"escalate:{facts.get('approval_id')}"
+            "Contradictory approval decision; escalate to customer care.",
+            f"contradiction:{facts.get('approval_id')}"
         )
 
     decision = facts.get("decision")
-    amount = _money(facts.get("amount"))
-    intent = facts.get("intent")
-    ticket_id = facts.get("ticket_id")
-    order_id = facts.get("order_id")
     approval_id = facts.get("approval_id")
+    target = facts.get("target")
+    order_id = facts.get("order_id")
+    ticket_id = facts.get("ticket_id")
+    intent = facts.get("intent")
+    amount = _money(facts.get("amount"))
+
+    # If amount missing, recompute from original request facts carried in event
+    if amount is None:
+        if intent == "missing_item":
+            amount = _money(facts.get("meal_price"))
+        elif intent == "spoiled_item" and facts.get("has_photo"):
+            amount = _money(facts.get("meal_price"))
 
     if decision == "approved":
         if intent == "missing_item":
+            # Refund to card
             if amount is None:
-                return _no_money_outcome(
-                    ["R2"],
-                    "Approved refund with no amount; no money moved.",
-                    idempotency_key=f"refund:{approval_id}:{ticket_id}:{order_id}:0"
+                return _ask_customer(
+                    ["R2", "R12"],
+                    "Approved refund amount missing.",
+                    f"ask:{ticket_id}",
+                    reply_text="Could you clarify? The Larkspur Pantry team"
                 )
             return _issue_refund(
                 ["R2", "R16"],
                 amount,
                 "Approved refund applied without asking again.",
-                f"refund:{approval_id}:{ticket_id}:{order_id}:{amount}",
-                reply_text="Your refund has been approved. The Larkspur Pantry team"
+                f"refund:{approval_id}:{target}:{order_id}:{amount}",
+                reply_text="Your refund has been approved and processed. The Larkspur Pantry team"
             )
         elif intent == "spoiled_item":
+            # Store credit
             if amount is None:
-                return _no_money_outcome(
-                    ["R3"],
-                    "Approved credit with no amount; no money moved.",
-                    idempotency_key=f"credit:{approval_id}:{ticket_id}:{order_id}:0"
+                return _ask_customer(
+                    ["R3", "R12"],
+                    "Approved credit amount missing.",
+                    f"ask:{ticket_id}",
+                    reply_text="Could you clarify? The Larkspur Pantry team"
                 )
             return _issue_credit(
                 ["R3", "R16"],
                 amount,
                 "Approved store credit applied without asking again.",
-                f"credit:{approval_id}:{ticket_id}:{order_id}:{amount}",
-                reply_text="Your store credit has been approved. The Larkspur Pantry team"
+                f"credit:{approval_id}:{target}:{order_id}:{amount}",
+                reply_text="Your store credit has been approved and applied. The Larkspur Pantry team"
             )
         else:
-            # Non-money change approval
+            # Non-money change approval (office change)
             return _apply_change(
                 ["R4", "R20"],
-                "Approved change applied.",
-                reply_text="Your change has been approved. The Larkspur Pantry team",
-                idempotency_key=f"change:{approval_id}:{ticket_id}:{order_id}"
+                "Approved office change applied.",
+                reply_text="Your change has been approved and applied. The Larkspur Pantry team",
+                idempotency_key=f"change:{approval_id}:{target}"
             )
-    else:  # rejected
-        if intent == "missing_item":
-            return _no_action(
-                ["R2", "R16"],
-                "Approval rejected; no refund issued.",
-                f"rejected:{approval_id}",
-                amount=0.0,
-                status="closed"
-            )
-        elif intent == "spoiled_item":
-            return _no_action(
-                ["R3", "R16"],
-                "Approval rejected; no credit issued.",
-                f"rejected:{approval_id}",
-                amount=0.0,
-                status="closed"
-            )
-        else:
-            return _no_action(
-                ["R4", "R20"],
-                "Approval rejected; no action taken.",
-                f"rejected:{approval_id}",
-                status="closed"
-            )
+    elif decision == "rejected":
+        # No money movement; reply to customer
+        return _no_action(
+            ["R4", "R20"],
+            "Approval rejected; no action taken.",
+            idempotency_key=f"rejected:{approval_id}",
+            status="closed",
+            reply_text="Your request was not approved. The Larkspur Pantry team"
+        )
+    else:
+        return _escalate(
+            ["R13"],
+            "Unknown approval decision.",
+            f"unknown:{approval_id}"
+        )
+
 
 def _handle_refund_settled(facts, config):
     if facts.get("already_processed"):
         return _ignore_duplicate(
             ["R10"],
             "Duplicate refund settlement ignored.",
-            f"settled:{facts.get('refund_id')}"
+            f"duplicate:{facts.get('refund_id')}"
         )
     return _no_action(
         ["R10", "R17"],
         "Refund settled; record and close.",
-        f"settled:{facts.get('refund_id')}",
-        amount=_money(facts.get("amount"))
+        idempotency_key=f"settled:{facts.get('refund_id')}",
+        amount=_money(facts.get("amount")),
+        status="solved"
     )
+
 
 def _handle_schedule_packing_report(facts, config):
     return _file_report(
@@ -460,6 +477,7 @@ def _handle_schedule_packing_report(facts, config):
         "File current weekly packing report.",
         f"report:{facts.get('week_start')}"
     )
+
 
 def decide(facts: dict, config: dict) -> dict:
     kind = facts.get("kind")
@@ -472,7 +490,7 @@ def decide(facts: dict, config: dict) -> dict:
     elif kind == "schedule.packing_report":
         return _handle_schedule_packing_report(facts, config)
     else:
-        return _no_action(
+        return _escalate(
             ["R13"],
             f"Unknown delivery kind: {kind}",
             f"unknown:{kind}"
