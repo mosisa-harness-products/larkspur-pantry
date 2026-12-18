@@ -1,1 +1,9 @@
-{}
+{
+  "cutoff_tuesday": "Sunday 18:00 Irish time",
+  "cutoff_thursday": "Tuesday 18:00 Irish time",
+  "cutoff_saturday": "Thursday 18:00 Irish time",
+  "packing_report_due": "Monday 09:00 Irish time",
+  "office_customer_prefix": "office-",
+  "reply_signoff": "The Larkspur Pantry team",
+  "payments_retry_attempts": 3
+}
