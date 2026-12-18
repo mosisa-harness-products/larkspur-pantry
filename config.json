@@ -1,1 +1,11 @@
-{}
+{
+  "cutoff_tuesday": "Sunday 18:00 Irish time",
+  "cutoff_thursday": "Tuesday 18:00 Irish time",
+  "cutoff_saturday": "Thursday 18:00 Irish time",
+  "max_consecutive_skips_pauses": 4,
+  "auto_approval_limit_eur": 50,
+  "refund_settlement_days": 5,
+  "payments_retry_escalate_minutes": 15,
+  "unanswered_escalate_hours": 24,
+  "packing_report_due": "Monday 09:00 Irish time"
+}

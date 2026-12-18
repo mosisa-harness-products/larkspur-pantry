@@ -1,1 +1,76 @@
-{}
+{
+ "approval.decided": {
+  "required": [
+   "already_processed",
+   "amount",
+   "approval_id",
+   "decision",
+   "intent",
+   "member_id",
+   "now",
+   "order_id",
+   "target",
+   "ticket_id"
+  ],
+  "optional": [
+   "has_photo",
+   "is_office",
+   "meal_name",
+   "meal_price",
+   "previous_decision"
+  ]
+ },
+ "refund.settled": {
+  "required": [
+   "amount",
+   "now",
+   "order_id",
+   "refund_id",
+   "ticket_id"
+  ],
+  "optional": [
+   "already_processed"
+  ]
+ },
+ "schedule.packing_report": {
+  "required": [
+   "delivery_days",
+   "now",
+   "week_start"
+  ],
+  "optional": []
+ },
+ "ticket.created": {
+  "required": [
+   "after_cutoff",
+   "ambiguous",
+   "customer_id",
+   "delivery_day",
+   "intent",
+   "is_office",
+   "now",
+   "order_id",
+   "ticket_id"
+  ],
+  "optional": [
+   "consecutive_skips_pauses",
+   "duplicate_of_ticket_id",
+   "has_photo",
+   "meal_name",
+   "meal_price"
+  ],
+  "by": "intent",
+  "groups": {
+   "missing_item": {
+    "required": [
+     "meal_price"
+    ]
+   },
+   "spoiled_item": {
+    "required": [
+     "has_photo"
+    ]
+   }
+  }
+ }
+}
