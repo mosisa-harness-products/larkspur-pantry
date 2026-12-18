@@ -296,13 +296,6 @@ def _handle_ticket_created(facts, config):
                 f"ask:{ticket_id}",
                 reply_text="Could you clarify? The Larkspur Pantry team"
             )
-        if meal_price <= 0:
-            return _no_money_outcome(
-                ["R2"],
-                "Missing item with zero price; no refund due.",
-                reply_text="Sorry about that. The Larkspur Pantry team",
-                idempotency_key=f"refund:{ticket_id}:{order_id}:0"
-            )
         if meal_price <= config.get("auto_approval_limit_eur", 50):
             return _issue_refund(
                 ["R2", "R16"],
@@ -335,13 +328,6 @@ def _handle_ticket_created(facts, config):
                 "Spoiled item price not provided.",
                 f"ask:{ticket_id}",
                 reply_text="Could you clarify? The Larkspur Pantry team"
-            )
-        if meal_price <= 0:
-            return _no_money_outcome(
-                ["R3"],
-                "Spoiled item with zero price; no credit due.",
-                reply_text="Sorry about that. The Larkspur Pantry team",
-                idempotency_key=f"credit:{ticket_id}:{order_id}:0"
             )
         if meal_price <= config.get("auto_approval_limit_eur", 50):
             return _issue_credit(
@@ -394,10 +380,10 @@ def _handle_approval_decided(facts, config):
 
     if decision == "approved":
         if intent == "missing_item":
-            if amount is None or amount <= 0:
+            if amount is None:
                 return _no_money_outcome(
                     ["R2"],
-                    "Approved refund with zero amount; no money moved.",
+                    "Approved refund with no amount; no money moved.",
                     idempotency_key=f"refund:{approval_id}:{ticket_id}:{order_id}:0"
                 )
             return _issue_refund(
@@ -408,10 +394,10 @@ def _handle_approval_decided(facts, config):
                 reply_text="Your refund has been approved. The Larkspur Pantry team"
             )
         elif intent == "spoiled_item":
-            if amount is None or amount <= 0:
+            if amount is None:
                 return _no_money_outcome(
                     ["R3"],
-                    "Approved credit with zero amount; no money moved.",
+                    "Approved credit with no amount; no money moved.",
                     idempotency_key=f"credit:{approval_id}:{ticket_id}:{order_id}:0"
                 )
             return _issue_credit(
