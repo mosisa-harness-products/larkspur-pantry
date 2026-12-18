@@ -246,25 +246,29 @@ def _ticket_created(facts, config):
     # R4: office customer approval
     if _is_office(customer_id, config):
         rules.append("R4")
-        approval_target = ticket_type
         if ticket_type in ("skip", "pause", "cancel", "address_change", "meal_swap"):
             return _request_approval(
                 facts,
                 rules,
                 "Office order change needs Tomás approval in #office-orders",
-                approval_target,
+                ticket_type,
                 f"approval:{order_id}:{ticket_id}",
             )
-        elif ticket_type in ("missing_item", "spoiled_item"):
-            # Money action needs approval
-            amount = _amount_or_zero(facts)
+        elif ticket_type == "missing_item":
             return _request_approval(
                 facts,
                 rules,
-                "Office order refund/credit needs Tomás approval in #office-orders",
-                ticket_type,
+                "Office order refund needs Tomás approval in #office-orders",
+                "refund",
                 f"approval:{order_id}:{ticket_id}",
-                amount=_money(amount),
+            )
+        elif ticket_type == "spoiled_item":
+            return _request_approval(
+                facts,
+                rules,
+                "Office order credit needs Tomás approval in #office-orders",
+                "credit",
+                f"approval:{order_id}:{ticket_id}",
             )
         else:
             # Other office ticket: escalate
@@ -293,6 +297,7 @@ def _ticket_created(facts, config):
                 reason,
                 _sign(reply, config),
                 f"{ticket_type}:{order_id}:next",
+                amount=None,
             )
         else:
             reason = f"{ticket_type.replace('_', ' ').capitalize()} before cutoff applies to next box"
@@ -303,19 +308,21 @@ def _ticket_created(facts, config):
                 reason,
                 _sign(reply, config),
                 f"{ticket_type}:{order_id}:{requested_date or 'next'}",
+                amount=None,
             )
 
     # R2: missing item refund
     if ticket_type == "missing_item":
         rules.append("R2")
-        amount = _amount_or_zero(facts)
-        if amount <= 0:
-            return _no_money_outcome(
+        if meal_price is None:
+            return _reply_only(
+                facts,
                 rules,
-                "Missing item refund amount is zero",
-                reply_text=_sign("We've noted your missing item.", config),
-                idempotency_key=f"refund:{order_id}:{ticket_id}",
+                "Missing item price unknown; cannot compute refund",
+                _sign("We're sorry about the missing item. We'll look into it and get back to you.", config),
+                f"reply:{ticket_id}",
             )
+        amount = Decimal(str(meal_price))
         return _issue_refund(
             facts,
             rules,
@@ -336,14 +343,15 @@ def _ticket_created(facts, config):
                 _sign("Sorry about that! Please send a photo and we'll add store credit.", config),
                 f"photo:{order_id}:{ticket_id}",
             )
-        amount = _amount_or_zero(facts)
-        if amount <= 0:
-            return _no_money_outcome(
+        if meal_price is None:
+            return _reply_only(
+                facts,
                 rules,
-                "Spoiled item credit amount is zero",
-                reply_text=_sign("We've noted your spoiled item.", config),
-                idempotency_key=f"credit:{order_id}:{ticket_id}",
+                "Spoiled item price unknown; cannot compute credit",
+                _sign("We're sorry about the spoiled item. We'll look into it and get back to you.", config),
+                f"reply:{ticket_id}",
             )
+        amount = Decimal(str(meal_price))
         return _issue_credit(
             facts,
             rules,
@@ -372,27 +380,26 @@ def _approval_decided(facts, config):
     already_processed = facts.get("already_processed")
     previous_decision = facts.get("previous_decision")
     subject_id = facts.get("subject_id")
-    amount = facts.get("amount")
+    amount = _amount_or_zero(facts)
     member_id = facts.get("member_id")
     target = facts.get("target")
     order_id = facts.get("order_id")
     ticket_id = facts.get("ticket_id")
     customer_id = facts.get("customer_id")
 
-    # R4: office approval rule
-    rules.append("R4")
-
-    # Duplicate: already processed
+    # Duplicate
     if already_processed:
+        rules.append("R5")
         return _no_op(
             facts,
             rules,
-            "Duplicate approval event already processed",
+            "Duplicate approval event",
             f"approval:{approval_id}:duplicate",
         )
 
-    # Contradiction: previous decision differs
+    # Contradiction
     if previous_decision is not None and previous_decision != decision:
+        rules.append("R4")
         return _escalate(
             facts,
             rules,
@@ -400,73 +407,47 @@ def _approval_decided(facts, config):
             f"approval:{approval_id}:conflict",
         )
 
-    # Rejected: no money moves, reply to customer
+    # Rejected
     if decision == "rejected":
-        reply = _sign("We're sorry, but your request was declined.", config)
+        rules.append("R4")
         return _reply_only(
             facts,
             rules,
             "Approval rejected; no money moves",
-            reply,
+            _sign("We're sorry, but your request was declined.", config),
             f"approval:{approval_id}:rejected",
         )
 
-    # Approved: apply the action
-    if decision == "approved":
-        # Determine action based on target
-        if target in ("skip", "pause", "cancel", "address_change", "meal_swap"):
-            # Change action
-            return _apply_change(
-                facts,
-                rules,
-                "Approved office change applied without asking again",
-                _sign("Your change is confirmed.", config),
-                f"approval:{approval_id}:apply",
-            )
-        elif target in ("missing_item", "spoiled_item"):
-            # Money action
-            amount_decimal = _amount_or_zero(facts)
-            if amount_decimal <= 0:
-                return _no_money_outcome(
-                    rules,
-                    "Approved money action amount is zero",
-                    reply_text=_sign("We've noted your request.", config),
-                    idempotency_key=f"approval:{approval_id}:apply",
-                )
-            if target == "missing_item":
-                return _issue_refund(
-                    facts,
-                    rules,
-                    amount_decimal,
-                    "Approved missing item refund",
-                    _sign("We've refunded the missing meal to your card.", config),
-                    f"approval:{approval_id}:apply",
-                )
-            else:  # spoiled_item
-                return _issue_credit(
-                    facts,
-                    rules,
-                    amount_decimal,
-                    "Approved spoiled item credit",
-                    _sign("We've added store credit for the spoiled meal.", config),
-                    f"approval:{approval_id}:apply",
-                )
-        else:
-            # Unknown target: escalate
-            return _escalate(
-                facts,
-                rules,
-                "Unknown approval target; escalated",
-                f"approval:{approval_id}:unknown",
-            )
-
-    # Unknown decision: escalate
-    return _escalate(
-        facts,
-        rules,
-        "Unknown approval decision; escalated",
-        f"approval:{approval_id}:unknown",
-    )
+    # Approved
+    rules.append("R4")
+    if target == "refund":
+        return _issue_refund(
+            facts,
+            rules,
+            amount,
+            "Approved refund applied",
+            _sign("Your refund is confirmed.", config),
+            f"approval:{approval_id}:apply",
+        )
+    elif target == "credit":
+        return _issue_credit(
+            facts,
+            rules,
+            amount,
+            "Approved credit applied",
+            _sign("Your store credit is confirmed.", config),
+            f"approval:{approval_id}:apply",
+        )
+    else:
+        # Change action
+        return _apply_change(
+            facts,
+            rules,
+            "Approved change applied without asking again",
+            _sign("Your change is confirmed.", config),
+            f"approval:{approval_id}:apply",
+            amount=None,
+        )
 
 
 def _refund_settled(facts, config):
@@ -474,24 +455,10 @@ def _refund_settled(facts, config):
     rules = []
     refund_id = facts.get("refund_id")
     order_id = facts.get("order_id")
-    amount = facts.get("amount")
-    ticket_id = facts.get("ticket_id")
-    customer_id = facts.get("customer_id")
+    amount = _amount_or_zero(facts)
 
-    # R8: payments failure handling (not directly applicable here, but we record settlement)
+    # Idempotency handled by handler; here we just record
     rules.append("R8")
-
-    # Idempotency: if already processed, no_op
-    # The handler will set already_processed before calling decide
-    if facts.get("already_processed"):
-        return _no_op(
-            facts,
-            rules,
-            "Duplicate refund settlement",
-            f"refund_settled:{refund_id}",
-        )
-
-    # Record settlement: no money moves, just status update
     return _no_op(
         facts,
         rules,
@@ -506,14 +473,11 @@ def _schedule_packing_report(facts, config):
     week_start = facts.get("week_start")
     late_change_ticket_id = facts.get("late_change_ticket_id")
 
-    # R9: file report with known data, flag late change
     rules.append("R9")
-
     if late_change_ticket_id:
         reason = "File report with known data and flag late change to kitchen"
     else:
         reason = "File weekly packing report"
-
     return _file_report(
         facts,
         rules,
@@ -523,10 +487,8 @@ def _schedule_packing_report(facts, config):
 
 
 def decide(facts: dict, config: dict) -> dict:
-    """Pure function implementing every rule in the mold exactly."""
+    """Pure decision function implementing every rule in the mold."""
     kind = facts.get("kind")
-
-    # Branch on kind FIRST
     if kind == "ticket.created":
         return _ticket_created(facts, config)
     elif kind == "approval.decided":
@@ -536,10 +498,10 @@ def decide(facts: dict, config: dict) -> dict:
     elif kind == "schedule.packing_report":
         return _schedule_packing_report(facts, config)
     else:
-        # Unknown kind: escalate
-        return _escalate(
+        # Unknown kind
+        return _no_op(
             facts,
-            ["R10"],
-            "Unknown delivery kind; escalated",
+            [],
+            "Unknown delivery kind",
             f"unknown:{kind}",
         )
