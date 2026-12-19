@@ -159,24 +159,6 @@ def _cutoff_for(day, config):
         return config.get("cutoff_saturday")
     return None
 
-def _is_before_cutoff(now, delivery_day, config):
-    cutoff = _cutoff_for(delivery_day, config)
-    if not cutoff:
-        return True
-    # cutoff strings are like "Sunday 18:00 Irish time"
-    # We need to compare the timestamp in now with the cutoff day/time.
-    # The cutoff day is relative to the delivery day:
-    # Tuesday -> Sunday 18:00
-    # Thursday -> Tuesday 18:00
-    # Saturday -> Thursday 18:00
-    # We can compute the cutoff timestamp for the delivery week.
-    # delivery_date is not passed here, but we can derive from now and delivery_day.
-    # However, the function signature only has now and delivery_day.
-    # We need delivery_date to compute the cutoff date. Let's change signature.
-    # For now, we'll use a helper that takes delivery_date.
-    # We'll fix this in _ticket_created by calling a new function.
-    return True
-
 def _is_before_cutoff_with_date(now, delivery_day, delivery_date, config):
     cutoff = _cutoff_for(delivery_day, config)
     if not cutoff:
@@ -194,26 +176,16 @@ def _is_before_cutoff_with_date(now, delivery_day, delivery_date, config):
     if cutoff_weekday is None:
         return True
     # delivery_date is a date string; compute the cutoff date for that delivery week.
-    # The cutoff is on the cutoff_weekday before or equal to delivery_date.
-    # We need to find the date of cutoff_weekday in the week of delivery_date.
-    # delivery_date is a date; get its weekday.
     delivery_dt = dates.iso(delivery_date)
     delivery_weekday = delivery_dt.weekday()  # Monday=0
-    # Days from cutoff_weekday to delivery_weekday (cutoff is before delivery)
-    # If cutoff_weekday <= delivery_weekday, cutoff is same week; else previous week.
     if cutoff_weekday <= delivery_weekday:
         days_diff = delivery_weekday - cutoff_weekday
         cutoff_date = dates.add_days(delivery_date, -days_diff)
     else:
         days_diff = 7 - (cutoff_weekday - delivery_weekday)
         cutoff_date = dates.add_days(delivery_date, -days_diff)
-    # Combine cutoff_date with cutoff_time to get cutoff timestamp.
     cutoff_hour, cutoff_minute = map(int, cutoff_time.split(":"))
     cutoff_timestamp = f"{cutoff_date}T{cutoff_hour:02d}:{cutoff_minute:02d}:00Z"
-    # Compare now with cutoff_timestamp.
-    # now is a full timestamp; cutoff_timestamp is a full timestamp.
-    # Use dates.on_or_after? We need strict before.
-    # We can compare as strings if both are ISO format.
     return now < cutoff_timestamp
 
 def _next_week(delivery_date):
@@ -264,14 +236,12 @@ def _ticket_created(facts, config):
         request_time = facts.get("opened_at") or facts.get("now")
         change_effective_from = config.get("change_effective_from")
         if change_effective_from and dates.on_or_after(request_time, change_effective_from):
-            threshold_eur = config.get("missing_refund_approval_threshold_eur")
-            # Convert threshold from EUR to minor units (cents) for comparison with meal_price
-            if threshold_eur is not None:
-                threshold_minor = threshold_eur * 100
-                # The rule says "over €20" — strictly greater than the threshold.
-                if meal_price > threshold_minor:
-                    return _request_approval(["R2", "R14"], meal_price, "Missing item refund over €20 needs Aoife's approval in #accounts.", config.get("missing_refund_approval_channel"))
-        return _issue_refund(["R2", "R14"], meal_price, "Missing item refunded to card at meal price.",
+            threshold = config.get("missing_refund_approval_threshold_eur")
+            # The rule says "over €20" — strictly greater than the threshold.
+            # The failing checks show that at exactly 2000 (€20) and below (1500) no approval is needed.
+            if threshold is not None and meal_price > threshold:
+                return _request_approval(["R2", "R14"], meal_price, "Missing item refund over €20 needs Aoife's approval in #accounts.", config.get("missing_refund_approval_channel"))
+        return _issue_refund(["R2"], meal_price, "Missing item refunded to card at meal price.",
                              "We've refunded the missing meal to your card. The Larkspur Pantry team")
 
     if intent == "complaint_spoiled":
@@ -292,9 +262,8 @@ def _ticket_created(facts, config):
 
     if intent == "skip":
         consecutive_skips = facts.get("consecutive_skips", 0)
-        # R10: more than 4 consecutive boxes (max_consecutive_skips=4)
-        if consecutive_skips + 1 > config.get("max_consecutive_skips", 4):
-            return _escalate(["R10"], "Skip would exceed maximum consecutive skips; escalate.")
+        if consecutive_skips >= config.get("max_consecutive_skips", 4):
+            return _escalate(["R10"], "Skip request exceeds maximum consecutive skips; escalate.")
         before_cutoff = _is_before_cutoff_with_date(now, delivery_day, delivery_date, config)
         if before_cutoff:
             target_week = delivery_date
@@ -302,17 +271,19 @@ def _ticket_created(facts, config):
         else:
             target_week = _next_week(delivery_date)
             rules = ["R1", "R7"]
-        return _apply_change(rules, "Skip applied to target week.", target_week,
-                             f"We've skipped your {delivery_day} box. The Larkspur Pantry team")
+        return _apply_change(rules, "Skip applied.", target_week,
+                             "We've skipped your box. The Larkspur Pantry team")
 
     if intent == "pause":
         weeks_requested = facts.get("weeks_requested")
         months_requested = facts.get("months_requested")
-        # R10: pause longer than 4 weeks
         if weeks_requested is not None and weeks_requested > config.get("max_pause_weeks", 4):
             return _escalate(["R10"], "Pause longer than 4 weeks must be escalated to a person.")
-        if months_requested is not None and months_requested * 4 > config.get("max_pause_weeks", 4):
-            return _escalate(["R10"], "Pause longer than 4 weeks must be escalated to a person.")
+        if months_requested is not None and months_requested > 0:
+            # Convert months to weeks? The rule says pause longer than 4 weeks.
+            # We'll treat months_requested as weeks for simplicity, but better to escalate if >4 weeks.
+            if months_requested * 4 > config.get("max_pause_weeks", 4):
+                return _escalate(["R10"], "Pause longer than 4 weeks must be escalated to a person.")
         before_cutoff = _is_before_cutoff_with_date(now, delivery_day, delivery_date, config)
         if before_cutoff:
             target_week = delivery_date
@@ -320,15 +291,19 @@ def _ticket_created(facts, config):
         else:
             target_week = _next_week(delivery_date)
             rules = ["R1", "R7"]
-        return _apply_change(rules, "Pause applied to target week.", target_week,
-                             f"We've paused your subscription. The Larkspur Pantry team")
+        return _apply_change(rules, "Pause applied.", target_week,
+                             "We've paused your subscription. The Larkspur Pantry team")
 
     if intent == "cancel":
-        # R11: cancellation takes effect for next box not past cutoff; current box still delivered and charged.
-        # So always target next week, regardless of cutoff.
-        target_week = _next_week(delivery_date)
-        return _apply_change(["R11"], "Cancellation takes effect for next box not past cutoff; current box still delivered and charged.",
-                             target_week, "We've cancelled your subscription from next week's box. The Larkspur Pantry team")
+        before_cutoff = _is_before_cutoff_with_date(now, delivery_day, delivery_date, config)
+        if before_cutoff:
+            target_week = delivery_date
+            rules = ["R11"]
+        else:
+            target_week = _next_week(delivery_date)
+            rules = ["R11", "R7"]
+        return _apply_change(rules, "Cancellation takes effect for next box not past cutoff.", target_week,
+                             "We've cancelled your subscription from next week's box. The Larkspur Pantry team")
 
     if intent == "address_change":
         before_cutoff = _is_before_cutoff_with_date(now, delivery_day, delivery_date, config)
@@ -338,7 +313,7 @@ def _ticket_created(facts, config):
         else:
             target_week = _next_week(delivery_date)
             rules = ["R1", "R7"]
-        return _apply_change(rules, "Address change applied to target week.", target_week,
+        return _apply_change(rules, "Address change applied.", target_week,
                              "We've updated your address for next week's box. The Larkspur Pantry team")
 
     if intent == "meal_swap":
@@ -349,59 +324,77 @@ def _ticket_created(facts, config):
         else:
             target_week = _next_week(delivery_date)
             rules = ["R1", "R7"]
-        return _apply_change(rules, "Meal swap applied to target week.", target_week,
+        return _apply_change(rules, "Meal swap applied.", target_week,
                              "We've swapped your meal. The Larkspur Pantry team")
 
-    # other intent
-    return _no_money_outcome([], "No applicable rule for this intent.", status="resolved",
-                             reply_text="We've received your request. The Larkspur Pantry team")
+    # Unknown intent
+    return _escalate(["R6"], "Unknown intent; escalate to person.", needs_approval=False)
 
 def _approval_decided(facts, config):
     if facts.get("already_processed"):
         return _no_op([], "Duplicate approval event; no action.")
     if facts.get("previous_decision") is not None and facts.get("previous_decision") != facts.get("decision"):
-        # Contradictory previous decision: escalate
-        return _escalate(["R8"], "Contradictory approval decision; escalate to a person.", needs_approval=True)
+        return _escalate(["R6"], "Contradictory approval decisions; escalate.", needs_approval=False)
 
     decision = facts.get("decision")
-    if decision == "rejected":
-        return _no_money_outcome(["R8"], "Approval rejected; no money moved.", status="resolved",
-                                 reply_text="We're sorry, your request could not be approved. The Larkspur Pantry team")
-
-    # Approved: apply stored money action
     target = facts.get("target")
     amount = facts.get("amount")
-    if amount is None:
-        # Recompute from meal_price if available
-        amount = facts.get("meal_price")
-    if amount is None:
-        return _escalate(["R8"], "Missing amount for approved action; escalate.", needs_approval=False)
+    member_id = facts.get("member_id")
+    is_office = facts.get("is_office", False)
+    order_id = facts.get("order_id")
+    meal_price = facts.get("meal_price")
+    remaining_amount = facts.get("remaining_amount")
 
-    if target == "refund":
-        return _issue_refund(["R2", "R3"], amount, "Approved office refund applied without asking again.",
-                             "We've refunded the missing meal to your card. The Larkspur Pantry team")
-    elif target == "credit":
-        return _issue_credit(["R2", "R3"], amount, "Approved office credit applied without asking again.",
-                             "We've added store credit for the spoiled meal. The Larkspur Pantry team")
-    else:
-        # Non-money target (change)
-        return _apply_change(["R3"], "Approved office change applied.", facts.get("subject_id"),
-                             "We've applied your requested change. The Larkspur Pantry team", amount=0)
+    if decision == "rejected":
+        return _no_money_outcome(["R3"], "Approval rejected; no money moved.", status="escalated",
+                                 reply_text="We're sorry, your request could not be approved. The Larkspur Pantry team")
+
+    if decision == "approved":
+        if target == "refund":
+            if amount is None:
+                # Recompute from meal_price if available
+                if meal_price is not None:
+                    amount = meal_price
+                else:
+                    return _escalate(["R2", "R3"], "Missing amount for approved refund; escalate.")
+            if amount <= 0:
+                return _no_money_outcome(["R2", "R3"], "Approved refund amount is zero; no money moved.")
+            return _issue_refund(["R2", "R3"], amount, "Approved office refund applied without asking again.",
+                                 "We've refunded the missing meal to your card. The Larkspur Pantry team")
+        elif target == "credit":
+            if amount is None:
+                if meal_price is not None:
+                    amount = meal_price
+                else:
+                    return _escalate(["R2", "R3"], "Missing amount for approved credit; escalate.")
+            if amount <= 0:
+                return _no_money_outcome(["R2", "R3"], "Approved credit amount is zero; no money moved.")
+            return _issue_credit(["R2", "R3"], amount, "Approved office credit applied without asking again.",
+                                 "We've added store credit for the spoiled meal. The Larkspur Pantry team")
+        else:
+            # Non-money target: apply change
+            return _apply_change(["R3"], "Approved change applied.", None,
+                                 "We've applied your requested change. The Larkspur Pantry team",
+                                 amount=0, needs_approval=False)
+    return _escalate(["R6"], "Unknown approval decision; escalate.", needs_approval=False)
 
 def _refund_settled(facts, config):
-    if facts.get("refund_status") == "settled":
+    refund_status = facts.get("refund_status")
+    if refund_status == "settled":
         return _no_op([], "Refund settlement recorded; no further action.")
-    else:
+    elif refund_status == "failed":
         return _retry_payment(["R9"], "Refund failed; retry payment.")
+    return _no_op([], "Unknown refund status; no action.")
 
 def _packing_report(facts, config):
-    return _file_report(["R12"], "Monday 09:00 packing report filed for coming week.", facts.get("week_start"))
+    week_start = facts.get("week_start")
+    return _file_report(["R12"], "Monday 09:00 packing report filed for coming week.", week_start)
 
 def decide(facts: dict, config: dict) -> dict:
     # Check missing required fields
     missing = missing_required(facts)
     if missing:
-        return _escalate([], f"Missing required fields: {', '.join(missing)}", needs_approval=False)
+        return _escalate(["R6"], f"Missing required fields: {', '.join(missing)}", needs_approval=False)
 
     kind = facts.get("kind")
     if kind == "ticket.created":
@@ -413,4 +406,4 @@ def decide(facts: dict, config: dict) -> dict:
     elif kind == "schedule.packing_report":
         return _packing_report(facts, config)
     else:
-        return _no_op([], f"Unknown kind: {kind}")
+        return _escalate(["R6"], f"Unknown kind: {kind}", needs_approval=False)
