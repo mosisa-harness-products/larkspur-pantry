@@ -275,17 +275,7 @@ def _handle_ticket_created(facts, config):
                     f"approval:{order_id}:{ticket_id}",
                     status="pending"
                 )
-            # At or below threshold: no approval needed, continue to refund with R12 cited
-            # Approval threshold R9 (old rule for requests before change)
-            if amount > config.get("approval_threshold_eur", 50.0):
-                return _request_approval_decision(
-                    ["R3", "R12", "R9"],
-                    "Refund above 50 EUR requires human approval.",
-                    amount,
-                    "#accounts",
-                    f"approval:{order_id}:{ticket_id}",
-                    status="pending"
-                )
+            # At or below threshold: no approval needed, continue to refund
             # Payment degraded R10
             if payment_degraded:
                 return _retry_decision(
