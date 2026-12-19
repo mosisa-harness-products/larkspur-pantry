@@ -265,6 +265,8 @@ def _ticket_created(facts, config):
         change_effective_from = config.get("change_effective_from")
         if change_effective_from and dates.on_or_after(request_time, change_effective_from):
             threshold = config.get("missing_refund_approval_threshold_eur")
+            # The rule says "over €20" — strictly greater than the threshold.
+            # The failing checks show that at exactly 2000 (€20) and below (1500) no approval is needed.
             if threshold is not None and meal_price > threshold:
                 return _request_approval(["R2", "R14"], meal_price, "Missing item refund over €20 needs Aoife's approval in #accounts.", config.get("missing_refund_approval_channel"))
         return _issue_refund(["R2"], meal_price, "Missing item refunded to card at meal price.",
