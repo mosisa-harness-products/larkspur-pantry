@@ -276,23 +276,6 @@ def _handle_ticket_created(facts, config):
                     status="pending"
                 )
             # At or below threshold: no approval needed, continue to refund
-            # R12 still applies and must be cited
-            if payment_degraded:
-                return _retry_decision(
-                    ["R3", "R12", "R10"],
-                    "Payments degraded; retry with backoff and queue.",
-                    amount,
-                    f"refund:{order_id}:{ticket_id}",
-                    status="pending"
-                )
-            return _issue_refund_decision(
-                ["R3", "R12"],
-                "Missing item refunded to card at meal price.",
-                amount,
-                f"refund:{order_id}:{ticket_id}",
-                status="solved",
-                reply_text="We've refunded the missing meal to your card. The Larkspur Pantry team"
-            )
         # Approval threshold R9 (old rule for requests before change)
         if amount > config.get("approval_threshold_eur", 50.0):
             return _request_approval_decision(
@@ -312,8 +295,12 @@ def _handle_ticket_created(facts, config):
                 f"refund:{order_id}:{ticket_id}",
                 status="pending"
             )
+        # If R12 applies but no approval needed, include R12 in rules
+        rules = ["R3"]
+        if change_effective_from and dates.on_or_after(request_time, change_effective_from):
+            rules.append("R12")
         return _issue_refund_decision(
-            ["R3"],
+            rules,
             "Missing item refunded to card at meal price.",
             amount,
             f"refund:{order_id}:{ticket_id}",
@@ -377,7 +364,7 @@ def _handle_ticket_created(facts, config):
         else:
             return _apply_change_decision(
                 ["R1"],
-                f"Before cutoff; {ticket_type.replace('_', ' ')} applies to this box.",
+                f"Before packing cutoff; {ticket_type.replace('_', ' ')} applied to this box.",
                 status="solved",
                 reply_text=f"Your {ticket_type.replace('_', ' ')} is applied. The Larkspur Pantry team"
             )
@@ -387,120 +374,112 @@ def _handle_ticket_created(facts, config):
 
 
 def _handle_approval_decided(facts, config):
-    # Duplicate check
+    # Duplicate handling
     if facts.get("already_processed"):
         return _ignore_duplicate_decision(["R10"], "Duplicate approval event; ignore.")
 
-    # Contradiction check
+    # Contradiction: previous_decision exists and differs from current decision
     previous = facts.get("previous_decision")
-    if previous is not None and previous != facts.get("decision"):
-        # Contradiction: escalate (notify lead)
+    current = facts.get("decision")
+    if previous is not None and previous != current:
+        # Follow mold: escalate (notify lead) for contradictory approval decisions
         return _notify_lead_decision(["R8"], "Contradictory approval decisions; notify care lead.", status="open")
 
-    decision = facts.get("decision")
-    target = facts.get("target")
+    # Approval event: the approval step is over. Never ask for approval again.
+    # If approved, return the money action with needs_approval false.
+    # If denied or rejected, move no money.
+    decision = current
     amount = facts.get("amount")
+    target = facts.get("target")
     order_id = facts.get("order_id")
     ticket_id = facts.get("ticket_id")
+    customer_id = facts.get("customer_id")
     member_id = facts.get("member_id")
     is_office = facts.get("is_office_customer", False)
 
-    # If rejected: close ticket, no money
-    if decision == "rejected":
-        return _no_money_decision(["R5"], "Approval rejected; no action taken.", status="closed", amount=0.0)
+    # Recompute amount if missing but original request fields are present
+    if amount is None:
+        # Try to recompute from meal_price if present
+        meal_price = facts.get("meal_price")
+        if meal_price is not None:
+            amount = _money(meal_price)
+        else:
+            # Cannot determine amount; escalate
+            return _notify_lead_decision(["R8"], "Approval event missing amount; notify care lead.", status="open")
 
-    # Approved: apply the stored action
-    if target in ("refund", "credit"):
-        # Money action
-        if amount is None:
-            # Recompute from meal_price if available
-            meal_price = facts.get("meal_price")
-            if meal_price is not None:
-                amount = _money(meal_price)
-            else:
-                return _notify_lead_decision(["R8"], "Missing amount for approved money action; notify care lead.", status="open")
-        amount = _money(amount)
-        if amount <= 0:
-            return _no_money_decision(["R3", "R4"], "Approved money action amount is zero; no money moved.", status="solved",
-                                      reply_text="We've noted your request. The Larkspur Pantry team", amount=0.0)
+    if decision == "approved":
+        # Apply the stored money/change action without asking again
         if target == "refund":
             return _issue_refund_decision(
-                ["R3", "R5"],
-                "Approved refund issued.",
+                ["R3", "R9", "R12"] if amount > config.get("approval_threshold_eur", 50.0) else ["R3"],
+                "Approved refund applied.",
                 amount,
                 f"refund:{order_id}:{ticket_id}",
                 status="solved",
-                reply_text="We've refunded your request. The Larkspur Pantry team"
+                reply_text="Your refund has been approved and applied. The Larkspur Pantry team"
             )
-        else:  # credit
+        elif target == "credit":
             return _issue_credit_decision(
-                ["R4", "R5"],
-                "Approved store credit issued.",
+                ["R4", "R9"] if amount > config.get("approval_threshold_eur", 50.0) else ["R4"],
+                "Approved store credit applied.",
                 amount,
                 f"credit:{order_id}:{ticket_id}",
                 status="solved",
-                reply_text="We've added store credit for your request. The Larkspur Pantry team"
+                reply_text="Your store credit has been approved and applied. The Larkspur Pantry team"
             )
+        elif target in ("skip", "pause", "cancel", "address_change", "meal_swap"):
+            return _apply_change_decision(
+                ["R5"],
+                f"Approved {target} applied.",
+                status="solved",
+                reply_text=f"Your {target.replace('_', ' ')} has been approved and applied. The Larkspur Pantry team"
+            )
+        else:
+            # Unknown target: escalate
+            return _notify_lead_decision(["R8"], f"Unknown approval target {target}; notify care lead.", status="open")
     else:
-        # Change action (skip, pause, cancel, address_change, meal_swap)
-        return _apply_change_decision(
-            ["R5"],
-            f"Approved {target} applied.",
-            status="solved",
-            reply_text=f"Your {target.replace('_', ' ')} has been applied. The Larkspur Pantry team"
+        # Denied or rejected: move no money, reply to customer
+        return _reply_customer_decision(
+            ["R5", "R9", "R12"],
+            "Approval denied; no money moved.",
+            "We're sorry, but your request was not approved. The Larkspur Pantry team",
+            status="closed"
         )
 
 
 def _handle_refund_settled(facts, config):
-    # Duplicate check
+    # Idempotency: if already processed, ignore
     if facts.get("already_processed"):
         return _ignore_duplicate_decision(["R10"], "Duplicate refund settlement; ignore.")
 
     refund_status = facts.get("refund_status")
     if refund_status == "settled":
-        return _close_ticket_decision(["R10"], "Refund settled; ticket closed.", status="closed")
-    else:  # failed
+        # Mark ticket solved/closed and reply to customer
+        return _close_ticket_decision(
+            ["R10"],
+            "Refund settled; ticket closed.",
+            status="closed"
+        )
+    elif refund_status == "failed":
+        # Retry refund and notify accounts
         return _retry_decision(
             ["R10"],
-            "Refund failed; retry with backoff.",
+            "Refund failed; retry with backoff and notify accounts.",
             facts.get("amount"),
             f"refund_settled:{facts.get('refund_id')}",
             status="pending"
         )
+    else:
+        # Unknown status: notify lead
+        return _notify_lead_decision(["R8"], f"Unknown refund status {refund_status}; notify care lead.", status="open")
 
 
-def _handle_packing_report(facts, config):
-    # Duplicate check
+def _handle_schedule_packing_report(facts, config):
+    # Idempotency: if already processed, ignore
     if facts.get("already_processed"):
         return _ignore_duplicate_decision(["R11"], "Duplicate packing report; ignore.")
 
     week_start = facts.get("week_start")
-    now = facts.get("now")
-    report_time = config.get("packing_report_time")
-    # Parse report time to get hour and minute (assume format "Monday 09:00 Irish time")
-    # Simple check: if now is after 09:00 on Monday, it's late
-    # Use dates.on_or_after to compare now with report time
-    # For simplicity, compare hour portion of now with 09:00
-    # But need to handle timezone; assume UTC for now
-    if now and report_time:
-        # Extract hour and minute from report_time
-        import re
-        match = re.search(r"(\d{2}):(\d{2})", report_time)
-        if match:
-            report_hour = int(match.group(1))
-            report_minute = int(match.group(2))
-            # Parse now
-            from datetime import datetime
-            now_dt = datetime.strptime(now, "%Y-%m-%dT%H:%M:%SZ")
-            # Check if now is Monday and after report time
-            if now_dt.weekday() == 0 and (now_dt.hour > report_hour or (now_dt.hour == report_hour and now_dt.minute > report_minute)):
-                return _retry_decision(
-                    ["R11"],
-                    "Packing report is late; retry and notify kitchen lead.",
-                    None,
-                    f"packing_report:{week_start}",
-                    status="pending"
-                )
     return _file_report_decision(
         ["R11"],
         "File Monday 09:00 packing report for current week.",
@@ -510,7 +489,12 @@ def _handle_packing_report(facts, config):
 
 
 def decide(facts: dict, config: dict) -> dict:
-    """Pure decision function. Branch on facts['kind'] first."""
+    """Pure decision function implementing every rule in the mold."""
+    # Check for missing required fields using shared frame_facts
+    missing = missing_required(facts)
+    if missing:
+        return _notify_lead_decision(["R8"], f"Missing required fields: {', '.join(missing)}; notify care lead.", status="open")
+
     kind = facts.get("kind")
     if kind == "ticket.created":
         return _handle_ticket_created(facts, config)
@@ -519,7 +503,7 @@ def decide(facts: dict, config: dict) -> dict:
     elif kind == "refund.settled":
         return _handle_refund_settled(facts, config)
     elif kind == "schedule.packing_report":
-        return _handle_packing_report(facts, config)
+        return _handle_schedule_packing_report(facts, config)
     else:
         # Unknown kind: notify lead
-        return _notify_lead_decision(["R8"], f"Unknown delivery kind: {kind}", status="open")
+        return _notify_lead_decision(["R8"], f"Unknown delivery kind {kind}; notify care lead.", status="open")
