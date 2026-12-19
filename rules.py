@@ -277,16 +277,7 @@ def _refund_settled(facts, config):
         return _ignore_duplicate(["R11"], "Duplicate settlement webhook for same ticket ignored; record once.")
     
     # Record settlement; no money movement here (already settled)
-    return {
-        "action": "no_action",
-        "amount": None,
-        "rules": ["R11"],
-        "needs_approval": False,
-        "status": "solved",
-        "reason": "Refund settlement recorded.",
-        "target_week_start": None,
-        "reply_template": None,
-    }
+    return _ignore_duplicate(["R11"], "Duplicate settlement webhook for same ticket ignored; record once.")
 
 def _schedule_packing_report(facts, config):
     return _file_report(["R12"], "Weekly packing report filed with kitchen.")
