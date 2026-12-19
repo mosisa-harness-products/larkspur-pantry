@@ -416,6 +416,7 @@ def _handle_approval_decided(facts, config):
                 reply_text=f"Your {target.replace('_', ' ')} has been approved and applied. The Larkspur Pantry team"
             )
     else:  # rejected
+        # Rejected approval: no money moved, close ticket
         return _close_ticket_decision(
             ["R5", "R7"],
             "Approval rejected; close ticket.",
@@ -424,7 +425,9 @@ def _handle_approval_decided(facts, config):
 
 
 def _handle_refund_settled(facts, config):
-    # Idempotency handled by handler; here just decide based on status
+    # Duplicate refund webhooks are ignored by idempotency key (R10)
+    if facts.get("already_processed"):
+        return _ignore_duplicate_decision(["R10"], "Duplicate refund webhook; ignore by idempotency key.")
     refund_status = facts.get("refund_status")
     if refund_status == "settled":
         return _close_ticket_decision(
@@ -444,6 +447,21 @@ def _handle_refund_settled(facts, config):
 
 def _handle_schedule_packing_report(facts, config):
     week_start = facts.get("week_start")
+    now = facts.get("now")
+    # R11: Monday 09:00 packing report; if job fails or runs late, retry and notify kitchen lead
+    # Check if now is after Monday 09:00 for the given week_start
+    # week_start is Monday date; report time is Monday 09:00 Irish time
+    report_time = config.get("packing_report_time", "Monday 09:00 Irish time")
+    # Parse report time: "Monday 09:00 Irish time" -> 09:00 on week_start
+    # Use dates.on_or_after to compare now with week_start at 09:00
+    report_datetime = f"{week_start}T09:00:00Z"
+    if dates.on_or_after(now, report_datetime):
+        # Late: notify kitchen lead and retry
+        return _notify_lead_decision(
+            ["R11"],
+            "Packing report late; notify kitchen lead and retry.",
+            status="open"
+        )
     return _file_report_decision(
         ["R11"],
         "File Monday 09:00 packing report for current week.",
