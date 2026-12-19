@@ -350,7 +350,7 @@ def _approval_decided(facts, config):
         return _no_op([], "Duplicate approval event; no action.")
     if facts.get("previous_decision") is not None and facts.get("previous_decision") != facts.get("decision"):
         # Contradictory previous decision: escalate
-        return _escalate(["R8"], "Contradictory approval decision; escalate to a person.", needs_approval=False)
+        return _escalate(["R8"], "Contradictory approval decision; escalate to a person.", needs_approval=True)
 
     decision = facts.get("decision")
     if decision == "rejected":
