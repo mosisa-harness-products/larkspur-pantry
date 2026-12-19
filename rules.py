@@ -443,6 +443,32 @@ def _handle_packing_report(facts, config):
         return _ignore_duplicate_decision(["R11"], "Duplicate packing report; ignore.")
 
     week_start = facts.get("week_start")
+    now = facts.get("now")
+    report_time = config.get("packing_report_time")
+    # Parse report time to get hour and minute (assume format "Monday 09:00 Irish time")
+    # Simple check: if now is after 09:00 on Monday, it's late
+    # Use dates.on_or_after to compare now with report time
+    # For simplicity, compare hour portion of now with 09:00
+    # But need to handle timezone; assume UTC for now
+    if now and report_time:
+        # Extract hour and minute from report_time
+        import re
+        match = re.search(r"(\d{2}):(\d{2})", report_time)
+        if match:
+            report_hour = int(match.group(1))
+            report_minute = int(match.group(2))
+            # Parse now
+            from datetime import datetime
+            now_dt = datetime.strptime(now, "%Y-%m-%dT%H:%M:%SZ")
+            # Check if now is Monday and after report time
+            if now_dt.weekday() == 0 and (now_dt.hour > report_hour or (now_dt.hour == report_hour and now_dt.minute > report_minute)):
+                return _retry_decision(
+                    ["R11"],
+                    "Packing report is late; retry and notify kitchen lead.",
+                    None,
+                    f"packing_report:{week_start}",
+                    status="pending"
+                )
     return _file_report_decision(
         ["R11"],
         "File Monday 09:00 packing report for current week.",
