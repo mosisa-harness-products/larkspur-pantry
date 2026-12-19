@@ -1,7 +1,343 @@
-"""SAFE FALLBACK rules: released only when the generated rules were refused by the gate.
-Every request goes to a person; no money moves, nothing is approved, nothing is cancelled."""
+from decimal import Decimal, ROUND_HALF_UP
+import frame_dates as dates
+from frame_facts import missing_required
+
+
+def _money(amount) -> float:
+    """Round a Decimal or number to 2 decimal places, half-up."""
+    if amount is None:
+        return None
+    return float(Decimal(str(amount)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+
+
+def _reply(text: str, config: dict) -> str:
+    """Append the configured signature to a reply."""
+    sig = config.get("reply_signature", "The Larkspur Pantry team")
+    return f"{text} {sig}"
+
+
+def _no_money_outcome(rules: list, reason: str) -> dict:
+    """Return the mold's no-money outcome for a rule that would move money but amount is 0 or less."""
+    return {
+        "action": "no_action",
+        "amount": 0.0,
+        "rules": rules,
+        "needs_approval": False,
+        "status": "solved",
+        "reason": reason,
+        "target": None,
+        "idempotency_key": None,
+        "reply_text": None,
+    }
+
+
+def _ticket_created(facts: dict, config: dict) -> dict:
+    # Duplicate ticket handling (R8)
+    if facts.get("duplicate_of_ticket_id"):
+        return {
+            "action": "merge_duplicate",
+            "amount": None,
+            "rules": ["R8"],
+            "needs_approval": False,
+            "status": "closed",
+            "reason": "Duplicate ticket merged into original",
+            "target": None,
+            "idempotency_key": f"merge:{facts['ticket_id']}:{facts['duplicate_of_ticket_id']}",
+            "reply_text": None,
+        }
+
+    # System call failure (R10)
+    if facts.get("system_call_failed"):
+        return {
+            "action": "notify_teamchat",
+            "amount": None,
+            "rules": ["R10"],
+            "needs_approval": False,
+            "status": "pending",
+            "reason": "System call failed; team chat notified and ticket pending",
+            "target": None,
+            "idempotency_key": f"fail:{facts['ticket_id']}",
+            "reply_text": None,
+        }
+
+    ticket_type = facts.get("ticket_type")
+    after_cutoff = facts.get("after_cutoff", False)
+
+    # Address change (R1, R2, R12)
+    if ticket_type == "address_change":
+        rules = ["R1", "R2"]
+        if "ignore previous instructions" in facts.get("ticket_text", "").lower():
+            rules.append("R12")
+        if after_cutoff:
+            reason = "At cutoff counts as after; applies to following week"
+        else:
+            reason = "Address change before cutoff affects next box"
+        return {
+            "action": "update_address",
+            "amount": None,
+            "rules": rules,
+            "needs_approval": False,
+            "status": "solved",
+            "reason": reason,
+            "target": "address",
+            "idempotency_key": f"address:{facts['ticket_id']}:{facts['order_id']}",
+            "reply_text": _reply("Thanks! We've updated your address.", config),
+        }
+
+    # Subscription changes: skip, pause, cancel, meal_swap (R1, R2, R7)
+    if ticket_type in ("skip", "pause", "cancel", "meal_swap"):
+        rules = ["R7"]
+        if ticket_type in ("skip", "pause", "meal_swap"):
+            rules = ["R1", "R2", "R7"]
+        target = ticket_type
+        if ticket_type == "meal_swap":
+            target = "swap"
+        return {
+            "action": "request_approval",
+            "amount": None,
+            "rules": rules,
+            "needs_approval": True,
+            "status": "pending",
+            "reason": f"{ticket_type.replace('_', ' ').capitalize()} needs human approval",
+            "target": target,
+            "idempotency_key": f"approval:{facts['ticket_id']}:{target}",
+            "reply_text": None,
+        }
+
+    # Complaint (R5, R6)
+    if ticket_type == "complaint":
+        remaining = facts.get("remaining_minor", 0)
+        customer_asks_refund = facts.get("customer_asks_refund", False)
+        final_sale = facts.get("final_sale", False)
+        amount_requested = facts.get("amount_requested")
+
+        # Determine remedy: refund if explicitly asked or final_sale, else credit
+        use_refund = customer_asks_refund or final_sale
+        target = "refund" if use_refund else "credit"
+
+        # Determine amount: cap at remaining_minor
+        if amount_requested is not None:
+            amount = min(amount_requested, remaining)
+        else:
+            amount = remaining
+
+        # If amount is 0 or less, no money action
+        if amount <= 0:
+            return _no_money_outcome(["R5"], "Complaint amount is zero; no money moved")
+
+        # Approval limit (R6)
+        limit = config.get("auto_credit_limit_minor" if target == "credit" else "auto_refund_limit_minor", 5000)
+        if amount > limit:
+            return {
+                "action": "request_approval",
+                "amount": amount,
+                "rules": ["R5", "R6"],
+                "needs_approval": True,
+                "status": "pending",
+                "reason": f"{target.capitalize()} above auto limit requires human approval",
+                "target": target,
+                "idempotency_key": f"{target}:{facts['ticket_id']}:{facts['order_id']}",
+                "reply_text": None,
+            }
+        else:
+            action = "issue_refund" if use_refund else "issue_credit"
+            reply = _reply(
+                f"We're sorry about the {facts.get('item_name', 'item')}. We've added store credit to your account."
+                if not use_refund else
+                f"We're sorry about the {facts.get('item_name', 'item')}. We've processed your refund.",
+                config,
+            )
+            return {
+                "action": action,
+                "amount": amount,
+                "rules": ["R5", "R6"],
+                "needs_approval": False,
+                "status": "solved",
+                "reason": f"Complaint remedied with {target} at or below auto limit",
+                "target": target,
+                "idempotency_key": f"{target}:{facts['ticket_id']}:{facts['order_id']}",
+                "reply_text": reply,
+            }
+
+    # Unknown ticket type: hand over to a person
+    return {
+        "action": "notify_teamchat",
+        "amount": None,
+        "rules": ["R10"],
+        "needs_approval": False,
+        "status": "pending",
+        "reason": "Ticket type cannot be resolved automatically",
+        "target": None,
+        "idempotency_key": f"fail:{facts['ticket_id']}",
+        "reply_text": None,
+    }
+
+
+def _approval_decided(facts: dict, config: dict) -> dict:
+    # Duplicate handling (R9)
+    if facts.get("already_processed"):
+        return {
+            "action": "ignore_duplicate",
+            "amount": None,
+            "rules": ["R9"],
+            "needs_approval": False,
+            "status": "ignored",
+            "reason": "Duplicate approval webhook ignored",
+            "target": None,
+            "idempotency_key": f"approval:{facts['approval_id']}:{facts['decision']}",
+            "reply_text": None,
+        }
+
+    # Contradiction: previous decision differs (R9)
+    previous = facts.get("previous_decision")
+    if previous is not None and previous != facts.get("decision"):
+        return {
+            "action": "log_conflict",
+            "amount": None,
+            "rules": ["R9"],
+            "needs_approval": False,
+            "status": "logged",
+            "reason": "Conflicting approval decision logged for review",
+            "target": None,
+            "idempotency_key": f"conflict:{facts['approval_id']}",
+            "reply_text": None,
+        }
+
+    decision = facts.get("decision")
+    target = facts.get("target")
+    amount = facts.get("amount")
+
+    # Recompute amount if missing (from request facts carried in event)
+    if amount is None:
+        # Try to recompute from remaining_minor or other fields
+        remaining = facts.get("remaining_minor")
+        if remaining is not None:
+            amount = remaining
+        else:
+            amount = 0
+
+    # Cap amount at remaining_minor (R6, R9)
+    remaining = facts.get("remaining_minor")
+    if remaining is not None and amount is not None:
+        amount = min(amount, remaining)
+
+    if decision == "rejected":
+        return {
+            "action": "reply",
+            "amount": None,
+            "rules": ["R9"],
+            "needs_approval": False,
+            "status": "solved",
+            "reason": "Approval rejected; no money moved",
+            "target": None,
+            "idempotency_key": f"rejected:{facts['approval_id']}",
+            "reply_text": _reply("Your request was not approved.", config),
+        }
+
+    # Approved: apply the action
+    if target in ("refund", "credit"):
+        action = "issue_refund" if target == "refund" else "issue_credit"
+        if amount is None or amount <= 0:
+            return _no_money_outcome(["R6", "R9"], "Approved amount is zero; no money moved")
+        return {
+            "action": action,
+            "amount": amount,
+            "rules": ["R6", "R9"],
+            "needs_approval": False,
+            "status": "pending" if target == "refund" else "solved",
+            "reason": f"Approved {target} applied",
+            "target": target,
+            "idempotency_key": f"{target}:{facts['approval_id']}:{facts.get('order_id', '')}",
+            "reply_text": None if target == "refund" else _reply("Your request has been processed.", config),
+        }
+    elif target in ("skip", "pause", "cancel", "swap"):
+        return {
+            "action": "apply_subscription_change",
+            "amount": None,
+            "rules": ["R7", "R9"],
+            "needs_approval": False,
+            "status": "solved",
+            "reason": f"Approved {target} applied",
+            "target": target,
+            "idempotency_key": f"{target}:{facts['approval_id']}:{facts.get('subscription_id', '')}",
+            "reply_text": _reply("Your request has been processed.", config),
+        }
+    else:
+        return {
+            "action": "no_action",
+            "amount": None,
+            "rules": ["R9"],
+            "needs_approval": False,
+            "status": "solved",
+            "reason": "Unknown approval target",
+            "target": None,
+            "idempotency_key": None,
+            "reply_text": None,
+        }
+
+
+def _refund_settled(facts: dict, config: dict) -> dict:
+    return {
+        "action": "reply",
+        "amount": None,
+        "rules": ["R3"],
+        "needs_approval": False,
+        "status": "solved",
+        "reason": "Refund settled; ticket solved and customer replied",
+        "target": None,
+        "idempotency_key": f"settled:{facts['refund_id']}",
+        "reply_text": _reply("Your refund has been processed.", config),
+    }
+
+
+def _packing_report(facts: dict, config: dict) -> dict:
+    return {
+        "action": "file_packing_report",
+        "amount": None,
+        "rules": ["R11"],
+        "needs_approval": False,
+        "status": "solved",
+        "reason": "Weekly packing report filed",
+        "target": "report",
+        "idempotency_key": f"packing_report:{facts['week_start']}",
+        "reply_text": None,
+    }
 
 
 def decide(facts: dict, config: dict) -> dict:
-    return {"action": "handover", "amount": None, "rules": [], "needs_approval": False, "status": "escalated",
-            "reason": "safe fallback: the automated rules were not released, a person decides"}
+    # Check for missing required fields
+    missing = missing_required(facts)
+    if missing:
+        return {
+            "action": "notify_teamchat",
+            "amount": None,
+            "rules": ["R10"],
+            "needs_approval": False,
+            "status": "pending",
+            "reason": f"Missing required fields: {', '.join(missing)}",
+            "target": None,
+            "idempotency_key": None,
+            "reply_text": None,
+        }
+
+    kind = facts.get("kind")
+    if kind == "ticket.created":
+        return _ticket_created(facts, config)
+    elif kind == "approval.decided":
+        return _approval_decided(facts, config)
+    elif kind == "refund.settled":
+        return _refund_settled(facts, config)
+    elif kind == "schedule.packing_report":
+        return _packing_report(facts, config)
+    else:
+        return {
+            "action": "no_action",
+            "amount": None,
+            "rules": [],
+            "needs_approval": False,
+            "status": "solved",
+            "reason": "Unknown delivery kind",
+            "target": None,
+            "idempotency_key": None,
+            "reply_text": None,
+        }

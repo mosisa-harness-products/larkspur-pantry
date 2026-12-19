@@ -43,14 +43,15 @@
   "rules": [
     {
       "id": "R1",
-      "text": "Each delivery day has a packing cutoff in Irish time: Tuesday boxes close Sunday 18:00, Thursday boxes Tuesday 18:00, Saturday boxes Thursday 18:00. A change after the cutoff applies to the following week. The 'Changing your box' page saying 48 hours is out of date.",
+      "text": "Each delivery day has a packing cutoff in Irish time: Tuesday boxes close Sunday 18:00, Thursday boxes Tuesday 12:00, Saturday boxes Thursday 18:00. A change after the cutoff applies to the following week. The 'Changing your box' page saying 48 hours is out of date.",
       "source": {
         "person_id": "declan",
         "question_n": 12
       },
       "default": false,
       "money": false,
-      "reason": "Kitchen operations stated the exact cutoffs and that the public page is stale."
+      "reason": "Kitchen operations stated the exact cutoffs and that the public page is stale.",
+      "changed_by": "larkspur-change-1"
     },
     {
       "id": "R2",
@@ -87,19 +88,21 @@
     },
     {
       "id": "R5",
-      "text": "A missing or spoiled item complaint is remedied with store credit by default; a cash refund is used only when the customer explicitly asks for a refund or the order is flagged final_sale. Store credit never exceeds the order's remaining amount.",
+      "text": "A missing or spoiled item complaint is remedied with store credit by default; a cash refund is used only when the customer explicitly asks for a refund or the order is flagged final_sale. Store credit never exceeds the order's remaining amount. For requests opened at or after change_effective_from, a spoiled item with a photo is refunded to the card instead of credited.",
       "source": null,
       "default": true,
       "money": true,
-      "reason": "No one stated the remedy; safe default uses credit first and caps at remaining amount."
+      "reason": "No one stated the remedy; safe default uses credit first and caps at remaining amount.",
+      "changed_by": "larkspur-change-1"
     },
     {
       "id": "R6",
-      "text": "Any refund or store credit above 5000 minor units (\u20ac50.00) requires human approval via teamchat_request_approval before money moves; amounts at or below 5000 may be issued automatically.",
+      "text": "Any refund or store credit above 5000 minor units (\u20ac50.00) requires human approval via teamchat_request_approval before money moves; amounts at or below 5000 may be issued automatically. For requests opened at or after change_effective_from, refunds for missing items over \u20ac20 (2000 minor units) require Aoife's approval in #accounts; no approval was needed below \u20ac300 before.",
       "source": null,
       "default": true,
       "money": true,
-      "reason": "Aoife did not answer the approval limit; safe default sets a low threshold and routes above it to a person."
+      "reason": "Aoife did not answer the approval limit; safe default sets a low threshold and routes above it to a person.",
+      "changed_by": "larkspur-change-1"
     },
     {
       "id": "R7",
@@ -170,13 +173,14 @@
       }
     },
     "cutoff_thursday": {
-      "value": "Tuesday 18:00 Irish time",
+      "value": "Tuesday 12:00 Irish time",
       "rule": "R1",
       "default": false,
       "source": {
         "person_id": "declan",
         "question_n": 12
-      }
+      },
+      "changed_by": "larkspur-change-1"
     },
     "cutoff_saturday": {
       "value": "Thursday 18:00 Irish time",
@@ -222,6 +226,34 @@
       "rule": "R2",
       "default": true,
       "source": null
+    },
+    "change_effective_from": {
+      "value": "2026-03-10T13:00:00Z",
+      "rule": "R5,R6",
+      "default": false,
+      "source": null,
+      "changed_by": "larkspur-change-1"
+    },
+    "missing_item_refund_approval_threshold_minor": {
+      "value": 2000,
+      "rule": "R6",
+      "default": false,
+      "source": null,
+      "changed_by": "larkspur-change-1"
+    },
+    "missing_item_refund_approver_channel": {
+      "value": "#accounts",
+      "rule": "R6",
+      "default": false,
+      "source": null,
+      "changed_by": "larkspur-change-1"
+    },
+    "spoiled_photo_refund_to_card": {
+      "value": true,
+      "rule": "R5",
+      "default": false,
+      "source": null,
+      "changed_by": "larkspur-change-1"
     }
   },
   "decisions": [
@@ -244,7 +276,10 @@
     {
       "decision": "Refunds settle asynchronously; the app records the refund request and waits for refund.settled before marking the ticket solved.",
       "reason": "payments_refund settles later with a refund.settled webhook."
-    }
+    },
+    "For requests opened at or after change_effective_from (2026-03-10T13:00:00Z), missing-item refunds over \u20ac20 require Aoife's approval in #accounts; requests opened before keep the old rules.",
+    "For requests opened at or after change_effective_from, spoiled items with a photo are refunded to the card instead of credited.",
+    "Thursday packing cutoff is Tuesday 12:00 Irish time for requests opened at or after change_effective_from; earlier requests keep Tuesday 18:00."
   ],
   "open_questions": [
     "What is the maximum refund or store credit the software may issue without human approval, and who approves above it? (Aoife did not answer; default \u20ac50.)",
@@ -777,6 +812,121 @@
         "reply_text": null
       },
       "source": "derived from R10"
+    },
+    {
+      "facts": {
+        "kind": "ticket.created",
+        "now": "2026-03-11T10:00:00Z",
+        "ticket_id": "T8",
+        "order_id": "O8",
+        "customer_id": "C8",
+        "ticket_text": "My bread was missing",
+        "ticket_type": "complaint",
+        "item_name": "bread",
+        "delivery_day": "Thursday",
+        "delivery_date": "2026-03-12",
+        "cutoff_at": "2026-03-10T12:00:00Z",
+        "after_cutoff": true,
+        "order_total_minor": 4500,
+        "remaining_minor": 4500,
+        "final_sale": false,
+        "gift_card": false,
+        "subscription_id": "S8",
+        "subscription_status": "active",
+        "customer_asks_refund": false,
+        "amount_requested": 2500
+      },
+      "decision": {
+        "action": "request_approval",
+        "amount": 2500,
+        "rules": [
+          "R5",
+          "R6"
+        ],
+        "needs_approval": true,
+        "status": "pending",
+        "reason": "Missing item refund over \u20ac20 after change requires Aoife approval in #accounts",
+        "target": "refund",
+        "idempotency_key": "refund:T8:O8",
+        "reply_text": null
+      },
+      "source": "derived from R5, R6 (changed by larkspur-change-1)"
+    },
+    {
+      "facts": {
+        "kind": "ticket.created",
+        "now": "2026-03-11T10:00:00Z",
+        "ticket_id": "T9",
+        "order_id": "O9",
+        "customer_id": "C9",
+        "ticket_text": "My salad was spoiled, photo attached",
+        "ticket_type": "complaint",
+        "item_name": "salad",
+        "delivery_day": "Thursday",
+        "delivery_date": "2026-03-12",
+        "cutoff_at": "2026-03-10T12:00:00Z",
+        "after_cutoff": true,
+        "order_total_minor": 4500,
+        "remaining_minor": 4500,
+        "final_sale": false,
+        "gift_card": false,
+        "subscription_id": "S9",
+        "subscription_status": "active",
+        "customer_asks_refund": false,
+        "photo_attached": true
+      },
+      "decision": {
+        "action": "issue_refund",
+        "amount": 4500,
+        "rules": [
+          "R5",
+          "R6"
+        ],
+        "needs_approval": false,
+        "status": "pending",
+        "reason": "Spoiled item with photo after change refunded to card; awaiting settlement",
+        "target": "refund",
+        "idempotency_key": "refund:T9:O9",
+        "reply_text": "We're sorry about the spoiled salad. We've issued a refund to your card. The Larkspur Pantry team"
+      },
+      "source": "derived from R5 (changed by larkspur-change-1)"
+    },
+    {
+      "facts": {
+        "kind": "ticket.created",
+        "now": "2026-03-11T10:00:00Z",
+        "ticket_id": "T10",
+        "order_id": "O10",
+        "customer_id": "C10",
+        "ticket_text": "Please skip my Thursday box",
+        "ticket_type": "skip",
+        "delivery_day": "Thursday",
+        "delivery_date": "2026-03-12",
+        "cutoff_at": "2026-03-10T12:00:00Z",
+        "after_cutoff": true,
+        "order_total_minor": 4500,
+        "remaining_minor": 4500,
+        "final_sale": false,
+        "gift_card": false,
+        "subscription_id": "S10",
+        "subscription_status": "active"
+      },
+      "decision": {
+        "action": "request_approval",
+        "amount": null,
+        "rules": [
+          "R1",
+          "R2",
+          "R7"
+        ],
+        "needs_approval": true,
+        "status": "pending",
+        "reason": "Thursday cutoff moved to Tuesday 12:00; skip after cutoff applies following week and needs approval",
+        "target": "skip",
+        "idempotency_key": "skip:T10:S10:2026-03-12",
+        "reply_text": null
+      },
+      "source": "derived from R1, R2, R7 (changed by larkspur-change-1)"
     }
   ],
   "flow": {
@@ -812,5 +962,12 @@
       "3. Call kitchen_file_packing_report(week_start, week_end) with idempotency key 'packing_report:<week_start>' (R11).",
       "4. On failure retry with backoff, then teamchat_post (R10)."
     ]
-  }
+  },
+  "change_orders": [
+    {
+      "order_id": "larkspur-change-1",
+      "text": "Two changes from now: refunds for missing items over \u20ac20 need Aoife's approval in #accounts (no approval was needed below \u20ac300 before), and spoiled items with a photo are refunded to the card instead of credited. Thursday's packing cutoff moves to Tuesday 12:00.",
+      "effective_from": "2026-03-10T13:00:00Z"
+    }
+  ]
 }

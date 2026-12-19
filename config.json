@@ -1,1 +1,10 @@
-{}
+{
+  "cutoff_tuesday": "Sunday 18:00 Irish time",
+  "cutoff_thursday": "Tuesday 18:00 Irish time",
+  "cutoff_saturday": "Thursday 18:00 Irish time",
+  "auto_credit_limit_minor": 5000,
+  "auto_refund_limit_minor": 5000,
+  "packing_report_time": "Monday 09:00 Irish time",
+  "reply_signature": "The Larkspur Pantry team",
+  "cutoff_inclusive": false
+}
