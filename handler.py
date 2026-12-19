@@ -229,45 +229,35 @@ async def _handle_approval_decided(payload: dict, ctx) -> dict:
     if decision not in ("approved", "rejected"):
         return {"status": "handled", "summary": "Invalid decision"}
 
-    # Idempotency: already processed?
-    key = ctx.key("approval", approval_id, decision)
-    if ctx.already_processed(key):
-        return {"status": "handled", "summary": "Duplicate approval event"}
-
-    # Contradiction check
+    # Check duplicate/contradiction
+    already = ctx.already_processed(ctx.key("approval", approval_id))
     previous = ctx.record_decision(approval_id, decision)
+    if already:
+        return {"status": "handled", "summary": "Duplicate approval event"}
     if previous is not None and previous != decision:
-        # Contradiction: escalate, don't act
-        await ctx.call("teamchat_post", channel="#general",
+        # Contradiction: escalate
+        await ctx.call("teamchat_post", channel="#office-orders",
                        text=f"Contradictory approval decisions for {approval_id}: {previous} vs {decision}",
                        idempotency_key=ctx.key("contradiction", approval_id))
-        ctx.mark_processed(key)
         return {"status": "handled", "summary": "Contradiction escalated"}
 
     # Get stored pending facts
     pending = ctx.pending(approval_id)
     if not pending:
-        # No stored facts; try to reconstruct from payload
-        facts = {
-            "kind": "approval.decided",
-            "now": ctx.now,
-            "approval_id": approval_id,
-            "decision": decision,
-            "already_processed": False,
-            "previous_decision": previous,
-            "subject_id": payload.get("subject_id"),
-            "amount": payload.get("amount"),
-            "member_id": payload.get("member_id"),
-            "target": payload.get("target"),
-            "is_office": payload.get("is_office", False),
-            "order_id": payload.get("order_id"),
-            "ticket_id": payload.get("ticket_id"),
-            "meal_price": payload.get("meal_price"),
-            "remaining_amount": payload.get("remaining_amount"),
-        }
-    else:
-        facts = {**pending["facts"], **payload, "kind": "approval.decided", "now": ctx.now,
-                 "already_processed": False, "previous_decision": previous}
+        return {"status": "handled", "summary": "No pending request for approval"}
+
+    stored_facts = pending["facts"]
+    stored_decision = pending["decision"]
+
+    # Merge event facts with stored facts
+    facts = {**stored_facts, **payload, "kind": "approval.decided", "already_processed": already, "previous_decision": previous}
+    # Ensure required fields
+    facts.setdefault("now", ctx.now)
+    facts.setdefault("is_office", stored_facts.get("is_office", False))
+    facts.setdefault("member_id", stored_facts.get("customer_id"))
+    facts.setdefault("subject_id", stored_facts.get("ticket_id"))
+    facts.setdefault("target", stored_decision.get("target", "refund"))
+    facts.setdefault("amount", stored_decision.get("amount"))
 
     decision_result = rules.decide(facts, ctx.config)
 
@@ -275,120 +265,121 @@ async def _handle_approval_decided(payload: dict, ctx) -> dict:
     if decision_result["action"] == "issue_refund":
         amount = int(decision_result["amount"])
         if amount > 0:
-            await ctx.call("payments_refund", order_id=facts.get("order_id"), amount=amount,
+            await ctx.call("payments_refund", order_id=stored_facts.get("order_id"), amount=amount,
                            reason=decision_result["reason"],
                            idempotency_key=ctx.key("refund", approval_id, "approved"))
-        if decision_result.get("reply_text"):
-            await ctx.call("helpdesk_reply", ticket_id=facts.get("ticket_id"), text=decision_result["reply_text"],
-                           idempotency_key=ctx.key("reply", approval_id, "approved"))
-        await ctx.call("helpdesk_set_status", ticket_id=facts.get("ticket_id"), status="solved",
+        await ctx.call("helpdesk_reply", ticket_id=stored_facts.get("ticket_id"), text=decision_result["reply_text"],
+                       idempotency_key=ctx.key("reply", approval_id, "approved"))
+        await ctx.call("helpdesk_set_status", ticket_id=stored_facts.get("ticket_id"), status="solved",
                        idempotency_key=ctx.key("status", approval_id, "solved"))
-    elif decision_result["action"] == "issue_credit":
+        ctx.mark_processed(ctx.key("approval", approval_id), decision_result)
+        return {"status": "handled", "summary": "Approved refund issued"}
+
+    if decision_result["action"] == "issue_credit":
         amount = int(decision_result["amount"])
         if amount > 0:
-            await ctx.call("payments_issue_credit", order_id=facts.get("order_id"), amount=amount,
+            await ctx.call("payments_issue_credit", order_id=stored_facts.get("order_id"), amount=amount,
                            reason=decision_result["reason"],
                            idempotency_key=ctx.key("credit", approval_id, "approved"))
-        if decision_result.get("reply_text"):
-            await ctx.call("helpdesk_reply", ticket_id=facts.get("ticket_id"), text=decision_result["reply_text"],
-                           idempotency_key=ctx.key("reply", approval_id, "approved"))
-        await ctx.call("helpdesk_set_status", ticket_id=facts.get("ticket_id"), status="solved",
+        await ctx.call("helpdesk_reply", ticket_id=stored_facts.get("ticket_id"), text=decision_result["reply_text"],
+                       idempotency_key=ctx.key("reply", approval_id, "approved"))
+        await ctx.call("helpdesk_set_status", ticket_id=stored_facts.get("ticket_id"), status="solved",
                        idempotency_key=ctx.key("status", approval_id, "solved"))
-    elif decision_result["action"] == "apply_change":
-        target_week = decision_result.get("target_week")
-        target = facts.get("target")
-        if target == "skip":
-            await ctx.call("subscription_skip", subscription_id=facts.get("subscription_id"), week=target_week,
-                           idempotency_key=ctx.key("skip", approval_id, target_week))
-        elif target == "pause":
-            await ctx.call("subscription_pause", subscription_id=facts.get("subscription_id"), until_week=target_week,
-                           idempotency_key=ctx.key("pause", approval_id, target_week))
-        elif target == "cancel":
-            await ctx.call("subscription_cancel", subscription_id=facts.get("subscription_id"),
-                           idempotency_key=ctx.key("cancel", approval_id))
-        elif target == "address_change":
-            address = facts.get("address")
-            if address:
-                await ctx.call("orders_update_address", order_id=facts.get("order_id"), address=address,
-                               idempotency_key=ctx.key("address", approval_id, target_week))
-        elif target == "meal_swap":
-            meal = facts.get("meal")
-            if meal:
-                await ctx.call("subscription_swap", subscription_id=facts.get("subscription_id"), meal=meal,
-                               idempotency_key=ctx.key("swap", approval_id, target_week))
-        if decision_result.get("reply_text"):
-            await ctx.call("helpdesk_reply", ticket_id=facts.get("ticket_id"), text=decision_result["reply_text"],
-                           idempotency_key=ctx.key("reply", approval_id, "change"))
-        await ctx.call("helpdesk_set_status", ticket_id=facts.get("ticket_id"), status="solved",
-                       idempotency_key=ctx.key("status", approval_id, "solved"))
-    elif decision_result["action"] == "escalate":
-        await ctx.call("teamchat_post", channel="#general",
-                       text=f"Approval {approval_id} rejected: {decision_result['reason']}",
-                       idempotency_key=ctx.key("escalate", approval_id))
-        if decision_result.get("reply_text"):
-            await ctx.call("helpdesk_reply", ticket_id=facts.get("ticket_id"), text=decision_result["reply_text"],
-                           idempotency_key=ctx.key("reply", approval_id, "rejected"))
-        await ctx.call("helpdesk_set_status", ticket_id=facts.get("ticket_id"), status="pending",
-                       idempotency_key=ctx.key("status", approval_id, "rejected"))
-    elif decision_result["action"] == "no_op":
-        pass
-    else:
-        # Fallback
-        await ctx.call("teamchat_post", channel="#general",
-                       text=f"Unhandled approval action {decision_result['action']} for {approval_id}",
-                       idempotency_key=ctx.key("unhandled", approval_id))
+        ctx.mark_processed(ctx.key("approval", approval_id), decision_result)
+        return {"status": "handled", "summary": "Approved credit issued"}
 
-    ctx.mark_processed(key)
-    return {"status": "handled", "summary": f"Approval {decision} processed"}
+    if decision_result["action"] == "apply_change":
+        target_week = decision_result.get("target_week")
+        intent = stored_facts.get("intent")
+        subscription_id = ctx.pick(stored_facts, "subscription_id", "subscription")
+        if intent == "skip":
+            await ctx.call("subscription_skip", subscription_id=subscription_id, week=target_week,
+                           idempotency_key=ctx.key("skip", approval_id, target_week))
+        elif intent == "pause":
+            await ctx.call("subscription_pause", subscription_id=subscription_id, until_week=target_week,
+                           idempotency_key=ctx.key("pause", approval_id, target_week))
+        elif intent == "cancel":
+            await ctx.call("subscription_cancel", subscription_id=subscription_id,
+                           idempotency_key=ctx.key("cancel", approval_id))
+        elif intent == "address_change":
+            address = ctx.pick(stored_facts, "address", "new_address")
+            if address:
+                await ctx.call("orders_update_address", order_id=stored_facts.get("order_id"), address=address,
+                               idempotency_key=ctx.key("address", approval_id, target_week))
+        elif intent == "meal_swap":
+            meal = ctx.pick(stored_facts, "meal", "new_meal")
+            if meal:
+                await ctx.call("subscription_swap", subscription_id=subscription_id, meal=meal,
+                               idempotency_key=ctx.key("swap", approval_id, target_week))
+        await ctx.call("helpdesk_reply", ticket_id=stored_facts.get("ticket_id"), text=decision_result["reply_text"],
+                       idempotency_key=ctx.key("reply", approval_id, "change"))
+        await ctx.call("helpdesk_set_status", ticket_id=stored_facts.get("ticket_id"), status="solved",
+                       idempotency_key=ctx.key("status", approval_id, "solved"))
+        ctx.mark_processed(ctx.key("approval", approval_id), decision_result)
+        return {"status": "handled", "summary": "Approved change applied"}
+
+    if decision_result["action"] == "escalate":
+        await ctx.call("teamchat_post", channel="#office-orders",
+                       text=f"Approval {approval_id} escalated: {decision_result['reason']}",
+                       idempotency_key=ctx.key("escalate", approval_id))
+        return {"status": "handled", "summary": "Escalated"}
+
+    if decision_result["action"] == "reply_only":
+        if decision_result.get("reply_text"):
+            await ctx.call("helpdesk_reply", ticket_id=stored_facts.get("ticket_id"), text=decision_result["reply_text"],
+                           idempotency_key=ctx.key("reply", approval_id, "reply"))
+        ctx.mark_processed(ctx.key("approval", approval_id), decision_result)
+        return {"status": "handled", "summary": "Reply sent"}
+
+    # Rejected or no-op
+    if decision == "rejected":
+        await ctx.call("helpdesk_reply", ticket_id=stored_facts.get("ticket_id"),
+                       text="We're sorry, your request could not be approved. The Larkspur Pantry team",
+                       idempotency_key=ctx.key("reply", approval_id, "rejected"))
+        await ctx.call("helpdesk_set_status", ticket_id=stored_facts.get("ticket_id"), status="pending",
+                       idempotency_key=ctx.key("status", approval_id, "rejected"))
+        ctx.mark_processed(ctx.key("approval", approval_id), decision_result)
+        return {"status": "handled", "summary": "Rejection handled"}
+
+    ctx.mark_processed(ctx.key("approval", approval_id), decision_result)
+    return {"status": "handled", "summary": "Approval handled"}
 
 
 async def _handle_refund_settled(payload: dict, ctx) -> dict:
     refund_id = payload.get("refund_id")
     if not refund_id:
         return {"status": "handled", "summary": "Missing refund_id"}
-    key = ctx.key("refund_settled", refund_id)
-    if ctx.already_processed(key):
-        return {"status": "handled", "summary": "Duplicate refund settlement"}
-
     status = payload.get("refund_status")
     if status == "settled":
-        # Record settlement; no money action
-        ctx.mark_processed(key)
-        return {"status": "handled", "summary": "Refund settlement recorded"}
-    elif status == "failed":
-        # Retry refund up to 3 times over 15 minutes
+        # No action needed
+        return {"status": "handled", "summary": "Refund settled"}
+    if status == "failed":
+        # Retry refund
         order_id = payload.get("order_id")
         amount = payload.get("amount")
-        if not order_id or amount is None:
-            await ctx.call("teamchat_post", channel="#general",
-                           text=f"Refund {refund_id} failed but missing order/amount; escalate",
-                           idempotency_key=ctx.key("refund_failed", refund_id))
-            ctx.mark_processed(key)
-            return {"status": "handled", "summary": "Refund failure escalated"}
-        # Retry logic: we'll attempt once here; the frame may retry the whole event
-        await ctx.call("payments_refund", order_id=order_id, amount=int(amount),
-                       reason="Retry failed refund",
-                       idempotency_key=ctx.key("refund_retry", refund_id))
-        ctx.mark_processed(key)
+        if order_id and amount:
+            await ctx.call("payments_refund", order_id=order_id, amount=int(amount),
+                           reason="Retry failed refund",
+                           idempotency_key=ctx.key("refund-retry", refund_id))
         return {"status": "handled", "summary": "Refund retry attempted"}
-    else:
-        ctx.mark_processed(key)
-        return {"status": "handled", "summary": "Unknown refund status"}
+    return {"status": "handled", "summary": "Unknown refund status"}
 
 
 async def _handle_packing_report(payload: dict, ctx) -> dict:
     week_start = payload.get("week_start")
     if not week_start:
         return {"status": "handled", "summary": "Missing week_start"}
-    key = ctx.key("packing_report", week_start)
-    if ctx.already_processed(key):
-        return {"status": "handled", "summary": "Duplicate packing report"}
-
-    # Gather all boxes for the coming week
-    # We need to search orders; but orders_search requires customer. We'll use a dummy or iterate?
-    # For simplicity, we'll file a report with a summary.
-    summary = f"Packing report for week {week_start}: all boxes included."
+    # Gather orders for the week
+    orders = await ctx.call("orders_search", customer="*")
+    report_lines = []
+    for order in orders:
+        order_id = ctx.pick(order, "order_id", "id")
+        customer = ctx.pick(order, "customer_id", "customer")
+        delivery_day = ctx.pick(order, "delivery_day", "day")
+        meals = ctx.pick(order, "meals", "meal_list", default="")
+        changes = ctx.pick(order, "changes", "change_list", default="")
+        report_lines.append(f"{order_id}, {customer}, {delivery_day}, {meals}, {changes}")
+    summary = "\n".join(report_lines)
     await ctx.call("kitchen_file_packing_report", week=week_start, summary=summary,
-                   idempotency_key=ctx.key("file_report", week_start))
-    ctx.mark_processed(key)
+                   idempotency_key=ctx.key("packing-report", week_start))
     return {"status": "handled", "summary": "Packing report filed"}
