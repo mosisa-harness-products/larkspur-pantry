@@ -1,1 +1,76 @@
-{}
+{
+ "approval.decided": {
+  "required": [
+   "already_processed",
+   "amount",
+   "approval_id",
+   "decision",
+   "final_sale",
+   "member_id",
+   "now",
+   "order_id",
+   "remaining_minor",
+   "subject_id",
+   "target"
+  ],
+  "optional": [
+   "customer_id",
+   "item_name",
+   "previous_decision",
+   "requested_date",
+   "ticket_id"
+  ]
+ },
+ "refund.settled": {
+  "required": [
+   "amount",
+   "now",
+   "order_id",
+   "refund_id",
+   "settled_at"
+  ],
+  "optional": [
+   "customer_id",
+   "ticket_id"
+  ]
+ },
+ "schedule.packing_report": {
+  "required": [
+   "now",
+   "week_end",
+   "week_start"
+  ],
+  "optional": [
+   "order_id",
+   "ticket_id"
+  ]
+ },
+ "ticket.created": {
+  "required": [
+   "after_cutoff",
+   "customer_id",
+   "cutoff_at",
+   "delivery_date",
+   "delivery_day",
+   "final_sale",
+   "gift_card",
+   "now",
+   "order_id",
+   "order_total_minor",
+   "remaining_minor",
+   "subscription_id",
+   "subscription_status",
+   "ticket_id",
+   "ticket_text",
+   "ticket_type"
+  ],
+  "optional": [
+   "amount_requested",
+   "customer_asks_refund",
+   "duplicate_of_ticket_id",
+   "item_name",
+   "requested_date",
+   "system_call_failed"
+  ]
+ }
+}
