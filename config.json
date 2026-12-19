@@ -1,8 +1,11 @@
 {
   "cutoff_tuesday": "Sunday 18:00 Irish time",
-  "cutoff_thursday": "Tuesday 18:00 Irish time",
+  "cutoff_thursday": "Tuesday 12:00 Irish time",
   "cutoff_saturday": "Thursday 18:00 Irish time",
   "approval_threshold_eur": 50.0,
   "packing_report_time": "Monday 09:00 Irish time",
-  "reply_signature": "The Larkspur Pantry team"
+  "reply_signature": "The Larkspur Pantry team",
+  "change_effective_from": "2026-03-10T13:00:00Z",
+  "missing_item_approval_threshold_eur": 20.0,
+  "missing_item_approval_channel": "#accounts"
 }

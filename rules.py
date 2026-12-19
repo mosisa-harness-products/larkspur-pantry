@@ -261,7 +261,22 @@ def _handle_ticket_created(facts, config):
         if amount <= 0:
             return _no_money_decision(["R3"], "Missing item refund amount is zero; no money moved.", status="solved",
                                       reply_text="We've noted your missing item. The Larkspur Pantry team", amount=0.0)
-        # Approval threshold R9
+        # Change order R12: requests opened at or after change_effective_from
+        request_time = facts.get("opened_at") or facts.get("now")
+        change_effective_from = config.get("change_effective_from")
+        if change_effective_from and dates.on_or_after(request_time, change_effective_from):
+            # New rules: missing-item refunds over 20.00 EUR require Aoife's approval in #accounts
+            if amount > config.get("missing_item_approval_threshold_eur", 20.0):
+                return _request_approval_decision(
+                    ["R3", "R12"],
+                    "Missing item refund over 20 EUR requires Aoife approval in #accounts.",
+                    amount,
+                    config.get("missing_item_approval_channel", "#accounts"),
+                    f"approval:{order_id}:{ticket_id}",
+                    status="pending"
+                )
+            # At or below threshold: no approval needed, continue to refund
+        # Approval threshold R9 (old rule for requests before change)
         if amount > config.get("approval_threshold_eur", 50.0):
             return _request_approval_decision(
                 ["R3", "R9"],
