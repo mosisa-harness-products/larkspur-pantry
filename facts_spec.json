@@ -1,1 +1,67 @@
-{}
+{
+ "approval.decided": {
+  "required": [
+   "already_processed",
+   "amount",
+   "approval_id",
+   "customer_id",
+   "decision",
+   "is_office_customer",
+   "member_id",
+   "now",
+   "order_id",
+   "subject_id",
+   "target"
+  ],
+  "optional": [
+   "has_photo",
+   "meal_price",
+   "payment_degraded",
+   "previous_decision",
+   "ticket_id"
+  ]
+ },
+ "refund.settled": {
+  "required": [
+   "amount",
+   "now",
+   "order_id",
+   "refund_id",
+   "refund_status"
+  ],
+  "optional": [
+   "already_processed",
+   "customer_id",
+   "ticket_id"
+  ]
+ },
+ "schedule.packing_report": {
+  "required": [
+   "now",
+   "week_start"
+  ],
+  "optional": [
+   "payment_degraded"
+  ]
+ },
+ "ticket.created": {
+  "required": [
+   "box_date",
+   "customer_id",
+   "cutoff_passed",
+   "delivery_day",
+   "is_office_customer",
+   "next_box_date",
+   "now",
+   "order_id",
+   "ticket_id",
+   "ticket_type"
+  ],
+  "optional": [
+   "duplicate_of_ticket_id",
+   "has_photo",
+   "meal_price",
+   "payment_degraded"
+  ]
+ }
+}
