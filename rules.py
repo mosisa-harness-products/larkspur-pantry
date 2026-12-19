@@ -192,7 +192,7 @@ def _ticket_created(facts, config):
             meal_price = facts.get("meal_price")
             if meal_price is None:
                 return _escalate(["R2", "R3"], "Missing meal price for office refund; escalate.")
-            return _request_approval(["R2", "R3"], meal_price, "Office order refund needs Tomás approval in #office-orders.", "#office-orders")
+            return _request_approval(["R2", "R3"], meal_price, "Office order refund needs TomÃ¡s approval in #office-orders.", "#office-orders")
         elif intent == "complaint_spoiled":
             if not facts.get("has_photo", False):
                 return _ask_for_photo(["R2", "R13"], "Spoiled complaint without photo; ask for photo and move no money.",
@@ -200,10 +200,10 @@ def _ticket_created(facts, config):
             meal_price = facts.get("meal_price")
             if meal_price is None:
                 return _escalate(["R2", "R3"], "Missing meal price for office credit; escalate.")
-            return _request_approval(["R2", "R3"], meal_price, "Office order credit needs Tomás approval in #office-orders.", "#office-orders")
+            return _request_approval(["R2", "R3"], meal_price, "Office order credit needs TomÃ¡s approval in #office-orders.", "#office-orders")
         else:
             # office change requires approval
-            return _request_approval(["R3"], 0, "Office order change needs Tomás approval in #office-orders.", "#office-orders")
+            return _request_approval(["R3"], 0, "Office order change needs TomÃ¡s approval in #office-orders.", "#office-orders")
 
     # Non-office paths
     if intent == "complaint_missing":
@@ -298,27 +298,36 @@ def _approval_decided(facts, config):
     if facts.get("already_processed"):
         return _no_op([], "Duplicate approval event; no action.")
     if facts.get("previous_decision") is not None and facts.get("previous_decision") != facts.get("decision"):
-        # Contradiction: follow mold, usually escalate
-        return _escalate([], "Contradictory approval decisions; escalate to a person.", needs_approval=False)
+        return _escalate(["R8"], "Contradictory approval decision; escalate to a person.", needs_approval=False)
 
     decision = facts.get("decision")
     target = facts.get("target")
     amount = facts.get("amount")
     is_office = facts.get("is_office", False)
+    meal_price = facts.get("meal_price")
+    remaining_amount = facts.get("remaining_amount")
+    order_id = facts.get("order_id")
+    ticket_id = facts.get("ticket_id")
+    member_id = facts.get("member_id")
+    subject_id = facts.get("subject_id")
 
     if decision == "rejected":
-        return _no_money_outcome([], "Approval rejected; no money moved.", status="resolved",
-                                 reply_text="We're sorry, your request could not be approved. The Larkspur Pantry team")
+        return _no_money_outcome(["R8"], "Approval rejected; no money moved.", status="resolved",
+                                 reply_text="We're sorry, we couldn't approve your request. The Larkspur Pantry team")
 
-    # approved
+    if decision != "approved":
+        return _escalate(["R8"], "Unknown approval decision; escalate.", needs_approval=False)
+
+    # Approved: apply stored money action without asking again
     if target in ("refund", "credit"):
         if amount is None:
-            # recompute from original request fields if possible
-            meal_price = facts.get("meal_price")
-            if meal_price is not None:
+            # recompute from request facts if possible
+            if target == "refund" and meal_price is not None:
+                amount = meal_price
+            elif target == "credit" and meal_price is not None:
                 amount = meal_price
             else:
-                return _escalate(["R2", "R3"], "Approved money action missing amount; escalate.")
+                return _escalate(["R2", "R3"], "Approved money action missing amount; escalate.", needs_approval=False)
         if amount <= 0:
             return _no_money_outcome(["R2", "R3"], "Approved money action amount is zero; no money moved.")
         if target == "refund":
@@ -329,20 +338,28 @@ def _approval_decided(facts, config):
                                  "We've added store credit for the spoiled meal. The Larkspur Pantry team")
     else:
         # non-money target (skip, pause, cancel, address_change, meal_swap)
-        return _apply_change(["R3"], "Approved change applied.", facts.get("delivery_date"),
-                             "We've applied your requested change. The Larkspur Pantry team",
-                             amount=0.0, needs_approval=False)
+        # apply change with amount 0
+        return _apply_change(["R3"], "Approved change applied.", None, None, amount=0.0, needs_approval=False, status="resolved")
 
 def _refund_settled(facts, config):
-    if facts.get("refund_status") == "settled":
+    refund_status = facts.get("refund_status")
+    if refund_status == "settled":
         return _no_op([], "Refund settlement recorded; no further action.")
+    elif refund_status == "failed":
+        return _retry_payment(["R9"], "Refund settlement failed; retry payment.")
     else:
-        return _retry_payment(["R9"], "Refund failed; retry payment.")
+        return _no_op([], "Unknown refund status; no action.")
 
 def _schedule_packing_report(facts, config):
-    return _file_report(["R12"], "Monday 09:00 packing report filed for coming week.", facts.get("week_start"))
+    week_start = facts.get("week_start")
+    return _file_report(["R12"], "Monday 09:00 packing report filed for coming week.", week_start)
 
 def decide(facts: dict, config: dict) -> dict:
+    # Missing required fields check
+    missing = missing_required(facts)
+    if missing:
+        return _escalate([], f"Missing required fields: {', '.join(missing)}", needs_approval=False)
+
     kind = facts.get("kind")
     if kind == "ticket.created":
         return _ticket_created(facts, config)
@@ -353,4 +370,4 @@ def decide(facts: dict, config: dict) -> dict:
     elif kind == "schedule.packing_report":
         return _schedule_packing_report(facts, config)
     else:
-        return _no_money_outcome([], "Unknown delivery kind.", status="escalated")
+        return _escalate([], f"Unknown kind: {kind}", needs_approval=False)
