@@ -276,23 +276,6 @@ def _handle_ticket_created(facts, config):
                     status="pending"
                 )
             # At or below threshold: no approval needed, continue to refund
-            # Payment degraded R10
-            if payment_degraded:
-                return _retry_decision(
-                    ["R3", "R12", "R10"],
-                    "Payments degraded; retry with backoff and queue.",
-                    amount,
-                    f"refund:{order_id}:{ticket_id}",
-                    status="pending"
-                )
-            return _issue_refund_decision(
-                ["R3", "R12"],
-                "Missing item refunded to card at meal price.",
-                amount,
-                f"refund:{order_id}:{ticket_id}",
-                status="solved",
-                reply_text="We've refunded the missing meal to your card. The Larkspur Pantry team"
-            )
         # Approval threshold R9 (old rule for requests before change)
         if amount > config.get("approval_threshold_eur", 50.0):
             return _request_approval_decision(
