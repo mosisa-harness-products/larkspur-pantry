@@ -161,7 +161,7 @@ def _ticket_created(facts, config):
 
     # Missing item: refund to card at meal price
     if ticket_type == "missing_item":
-        amt = amount_minor if amount_minor is not None else meal_price_minor
+        amt = meal_price_minor if meal_price_minor is not None else amount_minor
         if amt is None:
             return _escalate(["R2"], "Missing item amount not provided; escalate to a person.")
         if amt > config.get("approval_threshold_minor", 5000):
@@ -175,7 +175,7 @@ def _ticket_created(facts, config):
         has_photo = facts.get("has_photo", False)
         if not has_photo:
             return _reply_only(["R2"], "Spoiled item without photo: ask for photo, move no money.", status="pending", reply_template="request_photo")
-        amt = amount_minor if amount_minor is not None else meal_price_minor
+        amt = meal_price_minor if meal_price_minor is not None else amount_minor
         if amt is None:
             return _escalate(["R2"], "Spoiled item amount not provided; escalate to a person.")
         if amt > config.get("approval_threshold_minor", 5000):
