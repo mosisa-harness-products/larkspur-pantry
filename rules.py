@@ -112,40 +112,25 @@ def _is_after_cutoff(facts, config):
 
     # Determine the cutoff date: the most recent occurrence of cutoff_weekday at cutoff_time
     # that is before or on box_delivery_date.
-    # We need to find the date of that weekday before box_delivery_date.
-    # Use dates module to get the date.
     box_date = dates.iso(box_delivery_date)
-    # Find the weekday number for cutoff_weekday
     weekdays = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
     if cutoff_weekday not in weekdays:
         return False
-    cutoff_weekday_num = weekdays.index(cutoff_weekday)  # Monday=0, Sunday=6
+    cutoff_weekday_num = weekdays.index(cutoff_weekday)
 
-    # Get the date of the cutoff weekday that is on or before box_date.
+    # Find the date of the cutoff weekday that is on or before box_date.
     # We can compute by subtracting days from box_date until weekday matches.
     # But we need the cutoff that applies to this box: the cutoff is the one before the box.
     # For Tuesday box, cutoff is Sunday 18:00, which is 2 days before Tuesday.
-    # For Thursday box, cutoff is Tuesday 18:00, 2 days before.
+    # For Thursday box, cutoff is Tuesday 12:00, 2 days before.
     # For Saturday box, cutoff is Thursday 18:00, 2 days before.
     # So cutoff date = box_date - 2 days.
-    # But we should compute generally: find the most recent cutoff_weekday before box_date.
-    # Since cutoff is always 2 days before, we can just subtract 2 days.
-    # However, to be safe, we'll find the date of cutoff_weekday that is <= box_date and closest.
-    # We'll use dates.add_days and dates.days_between.
-    # Simpler: cutoff date = box_date - 2 days (since all cutoffs are 2 days before).
-    # But we should verify: Tuesday box -> Sunday (2 days before), Thursday -> Tuesday (2 days), Saturday -> Thursday (2 days).
-    # So yes, cutoff is always 2 days before delivery.
     cutoff_date = dates.add_days(box_date, -2)
 
     # Build cutoff datetime string
     cutoff_datetime_str = f"{cutoff_date}T{cutoff_hour:02d}:{cutoff_minute:02d}:00Z"
 
     # Compare now with cutoff_datetime_str
-    # now is like "2026-03-08T18:00:00Z"
-    # We need to compare timestamps.
-    # Use dates.on_or_after? That compares dates, not times.
-    # We'll compare as strings if both are ISO timestamps.
-    # Since both are in same format, string comparison works for ISO 8601.
     return now >= cutoff_datetime_str
 
 
@@ -212,13 +197,9 @@ def _handle_missing_item(facts, config):
     meal_price = facts.get("meal_price_minor")
     if meal_price is None:
         meal_price = 0
-    # Ensure amount never exceeds meal price
-    amount = min(meal_price, facts.get("order_total_minor", meal_price) if facts.get("order_total_minor") is not None else meal_price)
-    # Actually rule says refund at meal's price, so amount = meal_price
     amount = meal_price
 
     if amount <= 0:
-        # Zero price: no money action, but still reply
         return _base_decision(
             ACTION_REPLY_ONLY,
             [R3],
@@ -231,20 +212,45 @@ def _handle_missing_item(facts, config):
             effective_date=None,
         )
 
-    # Check approval threshold
-    threshold = config.get("approval_threshold_minor", 5000)
-    if amount > threshold:
-        return _base_decision(
-            ACTION_REQUEST_APPROVAL,
-            [R3, R9],
-            "pending",
-            "Refund above approval threshold requires person approval.",
-            reply_text=f"Thanks — we're checking this for you. {SIGNATURE}",
-            amount=amount,
-            needs_approval=True,
-            target="card",
-            effective_date=None,
-        )
+    # Determine if change order applies
+    request_time = facts.get("opened_at") or facts.get("now")
+    change_effective_from = config.get("change_effective_from")
+    change_applies = False
+    if change_effective_from:
+        change_applies = dates.on_or_after(request_time, change_effective_from)
+
+    if change_applies:
+        # New rule: missing-item refunds over €20 need Aoife's approval in #accounts
+        threshold = config.get("missing_item_approval_threshold_minor", 2000)
+        if amount > threshold:
+            approver = config.get("missing_item_approval_approver", "Aoife")
+            channel = config.get("missing_item_approval_channel", "#accounts")
+            return _base_decision(
+                ACTION_REQUEST_APPROVAL,
+                [R3, R9],
+                "pending",
+                f"Missing item refund over €20 needs {approver}'s approval in {channel} before money moves.",
+                reply_text=f"Thanks — we're checking this for you. {SIGNATURE}",
+                amount=amount,
+                needs_approval=True,
+                target="card",
+                effective_date=None,
+            )
+    else:
+        # Old rule: below €300 no approval was needed before
+        threshold = config.get("approval_threshold_minor", 5000)
+        if amount > threshold:
+            return _base_decision(
+                ACTION_REQUEST_APPROVAL,
+                [R3, R9],
+                "pending",
+                "Refund above approval threshold requires person approval.",
+                reply_text=f"Thanks — we're checking this for you. {SIGNATURE}",
+                amount=amount,
+                needs_approval=True,
+                target="card",
+                effective_date=None,
+            )
 
     return _base_decision(
         ACTION_REFUND_CARD,
@@ -307,31 +313,65 @@ def _handle_spoiled_item(facts, config):
             effective_date=None,
         )
 
-    threshold = config.get("approval_threshold_minor", 5000)
-    if amount > threshold:
+    # Determine if change order applies
+    request_time = facts.get("opened_at") or facts.get("now")
+    change_effective_from = config.get("change_effective_from")
+    change_applies = False
+    if change_effective_from:
+        change_applies = dates.on_or_after(request_time, change_effective_from)
+
+    if change_applies:
+        # New rule: spoiled items with photo are refunded to card instead of credited
+        threshold = config.get("approval_threshold_minor", 5000)
+        if amount > threshold:
+            return _base_decision(
+                ACTION_REQUEST_APPROVAL,
+                [R4, R9],
+                "pending",
+                "Spoiled item refund above approval threshold requires person approval.",
+                reply_text=f"Thanks — we're checking this for you. {SIGNATURE}",
+                amount=amount,
+                needs_approval=True,
+                target="card",
+                effective_date=None,
+            )
         return _base_decision(
-            ACTION_REQUEST_APPROVAL,
-            [R4, R9],
+            ACTION_REFUND_CARD,
+            [R4],
             "pending",
-            "Store credit above approval threshold requires person approval.",
-            reply_text=f"Thanks — we're checking this for you. {SIGNATURE}",
+            "Spoiled item with photo refunded to card; awaiting settlement.",
+            reply_text=f"Sorry about the spoiled item — we've refunded it to your card. {SIGNATURE}",
             amount=amount,
-            needs_approval=True,
+            needs_approval=False,
+            target="card",
+            effective_date=None,
+        )
+    else:
+        # Old rule: store credit
+        threshold = config.get("approval_threshold_minor", 5000)
+        if amount > threshold:
+            return _base_decision(
+                ACTION_REQUEST_APPROVAL,
+                [R4, R9],
+                "pending",
+                "Store credit above approval threshold requires person approval.",
+                reply_text=f"Thanks — we're checking this for you. {SIGNATURE}",
+                amount=amount,
+                needs_approval=True,
+                target="store_credit",
+                effective_date=None,
+            )
+        return _base_decision(
+            ACTION_ISSUE_STORE_CREDIT,
+            [R4],
+            "pending",
+            "Spoiled item store credit issued; awaiting settlement.",
+            reply_text=f"Sorry about the spoiled item — we've added store credit to your account. {SIGNATURE}",
+            amount=amount,
+            needs_approval=False,
             target="store_credit",
             effective_date=None,
         )
-
-    return _base_decision(
-        ACTION_ISSUE_STORE_CREDIT,
-        [R4],
-        "pending",
-        "Spoiled item store credit issued; awaiting settlement.",
-        reply_text=f"Sorry about the spoiled item — we've added store credit to your account. {SIGNATURE}",
-        amount=amount,
-        needs_approval=False,
-        target="store_credit",
-        effective_date=None,
-    )
 
 
 def _handle_skip(facts, config):

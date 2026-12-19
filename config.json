@@ -1,11 +1,15 @@
 {
   "cutoff_tuesday": "Sunday 18:00",
-  "cutoff_thursday": "Tuesday 18:00",
+  "cutoff_thursday": "Tuesday 12:00",
   "cutoff_saturday": "Thursday 18:00",
   "approval_threshold_minor": 5000,
   "pause_min_weeks": 1,
   "pause_max_weeks": 8,
   "cancel_notice_days": 7,
   "packing_report_day": "Monday",
-  "packing_report_time": "09:00"
+  "packing_report_time": "09:00",
+  "missing_item_approval_threshold_minor": 2000,
+  "missing_item_approval_approver": "Aoife",
+  "missing_item_approval_channel": "#accounts",
+  "change_effective_from": "2026-03-10T13:00:00Z"
 }
