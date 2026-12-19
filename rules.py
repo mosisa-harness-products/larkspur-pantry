@@ -269,7 +269,7 @@ def _ticket_created(facts, config):
             # The failing checks show that at exactly 2000 (€20) and below (1500) no approval is needed.
             if threshold is not None and meal_price > threshold:
                 return _request_approval(["R2", "R14"], meal_price, "Missing item refund over €20 needs Aoife's approval in #accounts.", config.get("missing_refund_approval_channel"))
-        return _issue_refund(["R2"], meal_price, "Missing item refunded to card at meal price.",
+        return _issue_refund(["R2", "R14"], meal_price, "Missing item refunded to card at meal price.",
                              "We've refunded the missing meal to your card. The Larkspur Pantry team")
 
     if intent == "complaint_spoiled":
