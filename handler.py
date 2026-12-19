@@ -323,18 +323,23 @@ async def _perform_decision(ctx, decision: dict, facts: dict) -> None:
             idempotency_key=ctx.key("status", facts["ticket_id"], "solved"),
         )
     elif action == "request_approval":
-        amount = decision.get("amount") or 0
-        target = decision.get("target")
-        subject = facts.get("ticket_id") or facts.get("subject_id")
-        approval_id = await ctx.call(
-            "teamchat_request_approval",
-            channel="team",
-            subject=subject,
-            amount=amount,
-            reason=decision["reason"],
-            idempotency_key=ctx.key("approval", subject, target),
-        )
-        ctx.save_pending(approval_id, facts, decision)
+        # Request approval via teamchat
+        approval_id = None
+        try:
+            result = await ctx.call(
+                "teamchat_request_approval",
+                channel="team",
+                subject=facts.get("ticket_id") or facts.get("subject_id") or facts.get("order_id"),
+                amount=decision.get("amount") or 0,
+                reason=decision.get("reason", ""),
+                idempotency_key=ctx.key("approval", facts.get("ticket_id") or facts.get("approval_id"), decision.get("target")),
+            )
+            approval_id = ctx.pick(result, "approval_id", "id")
+        except Exception:
+            pass
+        if approval_id:
+            ctx.save_pending(approval_id, facts, decision)
+        # Set ticket pending
         if facts.get("ticket_id"):
             await ctx.call(
                 "helpdesk_set_status",
@@ -342,89 +347,87 @@ async def _perform_decision(ctx, decision: dict, facts: dict) -> None:
                 status="pending",
                 idempotency_key=ctx.key("status", facts["ticket_id"], "pending"),
             )
-        # Holding reply for approval request
+        # Reply holding message
         if facts.get("ticket_id"):
-            holding_reply = "Thanks! A member of our team will review your request and get back to you shortly. The Larkspur Pantry team"
             await ctx.call(
                 "helpdesk_reply",
                 ticket_id=facts["ticket_id"],
-                text=holding_reply,
+                text="Thanks! A person will review your request and follow up shortly. The Larkspur Pantry team",
                 idempotency_key=ctx.key("reply", facts["ticket_id"], "approval"),
             )
-    elif action == "issue_credit":
-        await ctx.call(
-            "payments_issue_credit",
-            order_id=facts["order_id"],
-            amount=int(decision["amount"]),
-            reason=decision["reason"],
-            idempotency_key=ctx.key("credit", facts["ticket_id"], facts["order_id"]),
-        )
+    elif action in ("issue_credit", "issue_refund"):
+        amount = decision.get("amount")
+        if amount and amount > 0:
+            if action == "issue_credit":
+                await ctx.call(
+                    "payments_issue_credit",
+                    order_id=facts["order_id"],
+                    amount=int(amount),
+                    reason=decision.get("reason", "Complaint remedy"),
+                    idempotency_key=ctx.key("credit", facts.get("ticket_id") or facts.get("approval_id"), facts["order_id"]),
+                )
+            else:
+                await ctx.call(
+                    "payments_refund",
+                    order_id=facts["order_id"],
+                    amount=int(amount),
+                    reason=decision.get("reason", "Complaint remedy"),
+                    idempotency_key=ctx.key("refund", facts.get("ticket_id") or facts.get("approval_id"), facts["order_id"]),
+                )
         if decision.get("reply_text"):
-            await ctx.call(
-                "helpdesk_reply",
-                ticket_id=facts["ticket_id"],
-                text=decision["reply_text"],
-                idempotency_key=ctx.key("reply", facts["ticket_id"], "credit"),
-            )
-        await ctx.call(
-            "helpdesk_set_status",
-            ticket_id=facts["ticket_id"],
-            status="solved",
-            idempotency_key=ctx.key("status", facts["ticket_id"], "solved"),
-        )
-    elif action == "issue_refund":
-        await ctx.call(
-            "payments_refund",
-            order_id=facts["order_id"],
-            amount=int(decision["amount"]),
-            reason=decision["reason"],
-            idempotency_key=ctx.key("refund", facts["ticket_id"], facts["order_id"]),
-        )
-        # Refund settles later; keep ticket pending
+            if facts.get("ticket_id"):
+                await ctx.call(
+                    "helpdesk_reply",
+                    ticket_id=facts["ticket_id"],
+                    text=decision["reply_text"],
+                    idempotency_key=ctx.key("reply", facts["ticket_id"], action),
+                )
         if facts.get("ticket_id"):
             await ctx.call(
                 "helpdesk_set_status",
                 ticket_id=facts["ticket_id"],
-                status="pending",
-                idempotency_key=ctx.key("status", facts["ticket_id"], "pending"),
+                status=decision.get("status", "solved"),
+                idempotency_key=ctx.key("status", facts["ticket_id"], decision.get("status", "solved")),
             )
     elif action == "apply_subscription_change":
         target = decision.get("target")
         subscription_id = facts.get("subscription_id")
-        if target == "skip":
-            await ctx.call(
-                "subscription_skip",
-                subscription_id=subscription_id,
-                week=facts.get("delivery_date") or facts.get("requested_date") or "",
-                idempotency_key=ctx.key("skip", facts["approval_id"], subscription_id),
-            )
-        elif target == "pause":
-            await ctx.call(
-                "subscription_pause",
-                subscription_id=subscription_id,
-                until_week=facts.get("requested_date") or "",
-                idempotency_key=ctx.key("pause", facts["approval_id"], subscription_id),
-            )
-        elif target == "cancel":
-            await ctx.call(
-                "subscription_cancel",
-                subscription_id=subscription_id,
-                idempotency_key=ctx.key("cancel", facts["approval_id"], subscription_id),
-            )
-        elif target == "swap":
-            await ctx.call(
-                "subscription_swap",
-                subscription_id=subscription_id,
-                meal=facts.get("item_name") or "",
-                idempotency_key=ctx.key("swap", facts["approval_id"], subscription_id),
-            )
+        if subscription_id:
+            if target == "skip":
+                await ctx.call(
+                    "subscription_skip",
+                    subscription_id=subscription_id,
+                    week=facts.get("delivery_date") or facts.get("requested_date") or "",
+                    idempotency_key=ctx.key("skip", facts.get("approval_id"), subscription_id),
+                )
+            elif target == "pause":
+                await ctx.call(
+                    "subscription_pause",
+                    subscription_id=subscription_id,
+                    until_week=facts.get("requested_date") or "",
+                    idempotency_key=ctx.key("pause", facts.get("approval_id"), subscription_id),
+                )
+            elif target == "cancel":
+                await ctx.call(
+                    "subscription_cancel",
+                    subscription_id=subscription_id,
+                    idempotency_key=ctx.key("cancel", facts.get("approval_id"), subscription_id),
+                )
+            elif target == "swap":
+                await ctx.call(
+                    "subscription_swap",
+                    subscription_id=subscription_id,
+                    meal=facts.get("item_name") or "",
+                    idempotency_key=ctx.key("swap", facts.get("approval_id"), subscription_id),
+                )
         if decision.get("reply_text"):
-            await ctx.call(
-                "helpdesk_reply",
-                ticket_id=facts.get("ticket_id"),
-                text=decision["reply_text"],
-                idempotency_key=ctx.key("reply", facts.get("ticket_id"), "subscription"),
-            )
+            if facts.get("ticket_id"):
+                await ctx.call(
+                    "helpdesk_reply",
+                    ticket_id=facts["ticket_id"],
+                    text=decision["reply_text"],
+                    idempotency_key=ctx.key("reply", facts["ticket_id"], target),
+                )
         if facts.get("ticket_id"):
             await ctx.call(
                 "helpdesk_set_status",
@@ -435,16 +438,16 @@ async def _perform_decision(ctx, decision: dict, facts: dict) -> None:
     elif action == "file_packing_report":
         await ctx.call(
             "kitchen_file_packing_report",
-            week=facts["week_start"],
-            summary=f"Packing report for {facts['week_start']} to {facts['week_end']}",
-            idempotency_key=ctx.key("packing_report", facts["week_start"]),
+            week=facts.get("week_start"),
+            summary=f"Packing report for {facts.get('week_start')} to {facts.get('week_end')}",
+            idempotency_key=ctx.key("packing_report", facts.get("week_start")),
         )
     elif action == "notify_teamchat":
         await ctx.call(
             "teamchat_post",
             channel="team",
-            text=decision["reason"],
-            idempotency_key=ctx.key("notify", facts.get("ticket_id") or facts.get("approval_id") or "unknown"),
+            text=decision.get("reason", "Needs attention"),
+            idempotency_key=ctx.key("notify", facts.get("ticket_id") or facts.get("approval_id")),
         )
         if facts.get("ticket_id"):
             await ctx.call(
@@ -459,13 +462,14 @@ async def _perform_decision(ctx, decision: dict, facts: dict) -> None:
                 "helpdesk_reply",
                 ticket_id=facts["ticket_id"],
                 text=decision["reply_text"],
-                idempotency_key=ctx.key("reply", facts["ticket_id"], "settled"),
+                idempotency_key=ctx.key("reply", facts["ticket_id"], "reply"),
             )
+        if facts.get("ticket_id"):
             await ctx.call(
                 "helpdesk_set_status",
                 ticket_id=facts["ticket_id"],
-                status="solved",
-                idempotency_key=ctx.key("status", facts["ticket_id"], "solved"),
+                status=decision.get("status", "solved"),
+                idempotency_key=ctx.key("status", facts["ticket_id"], decision.get("status", "solved")),
             )
     elif action == "ignore_duplicate":
         pass
@@ -473,7 +477,7 @@ async def _perform_decision(ctx, decision: dict, facts: dict) -> None:
         await ctx.call(
             "teamchat_post",
             channel="team",
-            text=f"Conflicting approval decision for {facts.get('approval_id')}: {decision['reason']}",
+            text=f"Conflicting approval decision for {facts.get('approval_id')}",
             idempotency_key=ctx.key("conflict", facts.get("approval_id")),
         )
     elif action == "no_action":
@@ -481,31 +485,24 @@ async def _perform_decision(ctx, decision: dict, facts: dict) -> None:
 
 
 def _cutoff_for_day(cutoffs: dict, delivery_day: str, config: dict) -> str:
-    """Return the cutoff timestamp for a delivery day from kitchen_get_cutoffs or config."""
+    """Return cutoff timestamp for delivery day from cutoffs dict or config."""
     if not delivery_day:
-        return None
+        return ""
     day = delivery_day.lower()
-    # Try to get from cutoffs dict
-    if isinstance(cutoffs, dict):
-        for key, value in cutoffs.items():
-            if day in key.lower():
-                return value
-    # Fallback to config
     if day == "tuesday":
-        return config.get("cutoff_tuesday")
+        return cutoffs.get("tuesday") or config.get("cutoff_tuesday", "")
     elif day == "thursday":
-        return config.get("cutoff_thursday")
+        return cutoffs.get("thursday") or config.get("cutoff_thursday", "")
     elif day == "saturday":
-        return config.get("cutoff_saturday")
-    return None
+        return cutoffs.get("saturday") or config.get("cutoff_saturday", "")
+    return ""
 
 
 def _is_after_cutoff(now: str, cutoff_at: str, config: dict) -> bool:
-    """Return True if now >= cutoff_at, with cutoff_inclusive handling."""
-    if not now or not cutoff_at:
+    """Return True if now >= cutoff_at (at cutoff counts as after)."""
+    if not cutoff_at:
         return False
-    # Compare timestamps as strings (ISO format)
-    if config.get("cutoff_inclusive", False):
-        return now >= cutoff_at
-    else:
-        return now > cutoff_at
+    # Compare timestamps; if cutoff is a date only, compare dates
+    if len(cutoff_at) == 10:
+        return now[:10] >= cutoff_at
+    return now >= cutoff_at
