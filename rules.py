@@ -808,6 +808,20 @@ def decide(facts: dict, config: dict) -> dict:
     # Check missing required fields
     missing = _missing_required_fields(facts)
     if missing:
+        # For missing_item/spoiled_item with missing order_id or item_name, R13 applies
+        ticket_type = facts.get("ticket_type")
+        if ticket_type in ("missing_item", "spoiled_item"):
+            return _base_decision(
+                ACTION_REQUEST_DETAILS,
+                [R13],
+                "pending",
+                f"Missing required fields: {', '.join(missing)}",
+                reply_text=f"Sorry — we need a bit more information. {SIGNATURE}",
+                amount=None,
+                needs_approval=False,
+                target=None,
+                effective_date=None,
+            )
         return _base_decision(
             ACTION_REQUEST_DETAILS,
             [],
