@@ -260,6 +260,13 @@ def _ticket_created(facts, config):
             return _request_approval(["R2", "R8"], requested_amount, "Refund above meal price requires human approval.", None)
         if meal_price <= 0:
             return _no_money_outcome(["R2"], "Missing item refund amount is zero; no money moved.")
+        # R14: for requests opened at or after change_effective_from, missing-item refunds over €20 need Aoife's approval in #accounts
+        request_time = facts.get("opened_at") or facts.get("now")
+        change_effective_from = config.get("change_effective_from")
+        if change_effective_from and dates.on_or_after(request_time, change_effective_from):
+            threshold = config.get("missing_refund_approval_threshold_eur")
+            if threshold is not None and meal_price > threshold:
+                return _request_approval(["R2", "R14"], meal_price, "Missing item refund over €20 needs Aoife's approval in #accounts.", config.get("missing_refund_approval_channel"))
         return _issue_refund(["R2"], meal_price, "Missing item refunded to card at meal price.",
                              "We've refunded the missing meal to your card. The Larkspur Pantry team")
 
