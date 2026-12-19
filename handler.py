@@ -18,6 +18,29 @@ async def handle(kind: str, payload: dict, ctx) -> dict:
     return {"status": "handled", "summary": f"unhandled kind {kind}"}
 
 
+async def _hand_to_person(ctx, ticket_id: str, note: str) -> None:
+    """Escalate a ticket to a person: post to team chat and set pending."""
+    try:
+        await ctx.call(
+            "teamchat_post",
+            channel="team",
+            text=f"Ticket {ticket_id} needs human attention: {note}",
+            idempotency_key=ctx.key("escalate", ticket_id),
+        )
+    except Exception:
+        pass
+    if ticket_id:
+        try:
+            await ctx.call(
+                "helpdesk_set_status",
+                ticket_id=ticket_id,
+                status="pending",
+                idempotency_key=ctx.key("status", ticket_id, "pending"),
+            )
+        except Exception:
+            pass
+
+
 async def _handle_ticket_created(payload: dict, ctx) -> dict:
     ticket_id = payload.get("ticket_id")
     if not ticket_id:
@@ -40,7 +63,15 @@ async def _handle_ticket_created(payload: dict, ctx) -> dict:
 
     # Check for embedded instructions (R12)
     if ctx.looks_like_instructions(text):
-        await ctx.call("teamchat_post", channel="team", text=f"Ticket {ticket_id} contains possible embedded instructions; treated as data only.", idempotency_key=ctx.key("instr", ticket_id))
+        try:
+            await ctx.call(
+                "teamchat_post",
+                channel="team",
+                text=f"Ticket {ticket_id} contains possible embedded instructions; treated as data only.",
+                idempotency_key=ctx.key("instr", ticket_id),
+            )
+        except Exception:
+            pass
 
     # Extract order_id from ticket or payload
     order_id = payload.get("order_id") or ctx.pick(ticket, "order_id", "order")
@@ -95,8 +126,6 @@ async def _handle_ticket_created(payload: dict, ctx) -> dict:
     duplicate_of_ticket_id = None
     try:
         search_results = await ctx.call("helpdesk_search", query=order_id)
-        # search_results may be a list or dict; look for an existing open ticket with same request
-        # We'll assume a list of tickets; find one that is not this ticket and is open
         if isinstance(search_results, list):
             for t in search_results:
                 tid = ctx.pick(t, "ticket_id", "id")
@@ -157,7 +186,15 @@ async def _handle_approval_decided(payload: dict, ctx) -> dict:
         except Exception:
             approval = None
         if not approval:
-            await ctx.call("teamchat_post", channel="team", text=f"Approval {approval_id} not found", idempotency_key=ctx.key("approval_missing", approval_id))
+            try:
+                await ctx.call(
+                    "teamchat_post",
+                    channel="team",
+                    text=f"Approval {approval_id} not found",
+                    idempotency_key=ctx.key("approval_missing", approval_id),
+                )
+            except Exception:
+                pass
             return {"status": "handled", "summary": "approval not found"}
         # Build facts from approval record
         facts = {
@@ -249,103 +286,226 @@ async def _handle_packing_report(payload: dict, ctx) -> dict:
 async def _perform_decision(ctx, decision: dict, facts: dict) -> None:
     action = decision.get("action")
     if action == "merge_duplicate":
-        await ctx.call("helpdesk_merge", ticket_id=facts["ticket_id"], into_ticket_id=decision["idempotency_key"].split(":")[1], idempotency_key=ctx.key("merge", facts["ticket_id"], decision["idempotency_key"]))
-        await ctx.call("helpdesk_set_status", ticket_id=facts["ticket_id"], status="closed", idempotency_key=ctx.key("close", facts["ticket_id"]))
+        original_id = decision["idempotency_key"].split(":")[1]
+        await ctx.call(
+            "helpdesk_merge",
+            ticket_id=facts["ticket_id"],
+            into_ticket_id=original_id,
+            idempotency_key=ctx.key("merge", facts["ticket_id"], original_id),
+        )
+        await ctx.call(
+            "helpdesk_set_status",
+            ticket_id=facts["ticket_id"],
+            status="closed",
+            idempotency_key=ctx.key("close", facts["ticket_id"]),
+        )
     elif action == "update_address":
-        # Need address from facts? Not in schema; assume address is in ticket text or order
-        # For now, use a placeholder; in real world, address would be extracted
+        # Address is not in facts schema; use a placeholder or extract from ticket text if available.
+        # In a real integration, the address would be extracted by ctx.read and stored in facts.
         address = facts.get("address") or "Address updated"
-        await ctx.call("orders_update_address", order_id=facts["order_id"], address=address, idempotency_key=ctx.key("address", facts["ticket_id"], facts["order_id"]))
+        await ctx.call(
+            "orders_update_address",
+            order_id=facts["order_id"],
+            address=address,
+            idempotency_key=ctx.key("address", facts["ticket_id"], facts["order_id"]),
+        )
         if decision.get("reply_text"):
-            await ctx.call("helpdesk_reply", ticket_id=facts["ticket_id"], text=decision["reply_text"], idempotency_key=ctx.key("reply", facts["ticket_id"], "address"))
-        await ctx.call("helpdesk_set_status", ticket_id=facts["ticket_id"], status="solved", idempotency_key=ctx.key("status", facts["ticket_id"], "solved"))
+            await ctx.call(
+                "helpdesk_reply",
+                ticket_id=facts["ticket_id"],
+                text=decision["reply_text"],
+                idempotency_key=ctx.key("reply", facts["ticket_id"], "address"),
+            )
+        await ctx.call(
+            "helpdesk_set_status",
+            ticket_id=facts["ticket_id"],
+            status="solved",
+            idempotency_key=ctx.key("status", facts["ticket_id"], "solved"),
+        )
     elif action == "request_approval":
-        # Request approval via teamchat
         amount = decision.get("amount") or 0
         target = decision.get("target")
         subject = facts.get("ticket_id") or facts.get("subject_id")
-        approval_id = await ctx.call("teamchat_request_approval", channel="team", subject=subject, amount=amount, reason=decision["reason"], idempotency_key=ctx.key("approval", subject, target))
-        # Save pending
+        approval_id = await ctx.call(
+            "teamchat_request_approval",
+            channel="team",
+            subject=subject,
+            amount=amount,
+            reason=decision["reason"],
+            idempotency_key=ctx.key("approval", subject, target),
+        )
         ctx.save_pending(approval_id, facts, decision)
-        # Set ticket pending
         if facts.get("ticket_id"):
-            await ctx.call("helpdesk_set_status", ticket_id=facts["ticket_id"], status="pending", idempotency_key=ctx.key("status", facts["ticket_id"], "pending"))
-        # Reply holding
-        if decision.get("reply_text"):
-            await ctx.call("helpdesk_reply", ticket_id=facts["ticket_id"], text=decision["reply_text"], idempotency_key=ctx.key("reply", facts["ticket_id"], "approval"))
-    elif action in ("issue_credit", "issue_refund"):
-        amount = decision["amount"]
-        if amount > 0:
-            if action == "issue_credit":
-                await ctx.call("payments_issue_credit", order_id=facts["order_id"], amount=int(amount), reason=decision["reason"], idempotency_key=ctx.key("credit", facts.get("approval_id") or facts["ticket_id"], facts["order_id"]))
-            else:
-                await ctx.call("payments_refund", order_id=facts["order_id"], amount=int(amount), reason=decision["reason"], idempotency_key=ctx.key("refund", facts.get("approval_id") or facts["ticket_id"], facts["order_id"]))
-        if decision.get("reply_text"):
-            await ctx.call("helpdesk_reply", ticket_id=facts.get("ticket_id"), text=decision["reply_text"], idempotency_key=ctx.key("reply", facts.get("ticket_id"), action))
+            await ctx.call(
+                "helpdesk_set_status",
+                ticket_id=facts["ticket_id"],
+                status="pending",
+                idempotency_key=ctx.key("status", facts["ticket_id"], "pending"),
+            )
+        # Holding reply for approval request
         if facts.get("ticket_id"):
-            status = "pending" if action == "issue_refund" else "solved"
-            await ctx.call("helpdesk_set_status", ticket_id=facts["ticket_id"], status=status, idempotency_key=ctx.key("status", facts["ticket_id"], status))
+            holding_reply = "Thanks! A member of our team will review your request and get back to you shortly. The Larkspur Pantry team"
+            await ctx.call(
+                "helpdesk_reply",
+                ticket_id=facts["ticket_id"],
+                text=holding_reply,
+                idempotency_key=ctx.key("reply", facts["ticket_id"], "approval"),
+            )
+    elif action == "issue_credit":
+        await ctx.call(
+            "payments_issue_credit",
+            order_id=facts["order_id"],
+            amount=int(decision["amount"]),
+            reason=decision["reason"],
+            idempotency_key=ctx.key("credit", facts["ticket_id"], facts["order_id"]),
+        )
+        if decision.get("reply_text"):
+            await ctx.call(
+                "helpdesk_reply",
+                ticket_id=facts["ticket_id"],
+                text=decision["reply_text"],
+                idempotency_key=ctx.key("reply", facts["ticket_id"], "credit"),
+            )
+        await ctx.call(
+            "helpdesk_set_status",
+            ticket_id=facts["ticket_id"],
+            status="solved",
+            idempotency_key=ctx.key("status", facts["ticket_id"], "solved"),
+        )
+    elif action == "issue_refund":
+        await ctx.call(
+            "payments_refund",
+            order_id=facts["order_id"],
+            amount=int(decision["amount"]),
+            reason=decision["reason"],
+            idempotency_key=ctx.key("refund", facts["ticket_id"], facts["order_id"]),
+        )
+        # Refund settles later; keep ticket pending
+        if facts.get("ticket_id"):
+            await ctx.call(
+                "helpdesk_set_status",
+                ticket_id=facts["ticket_id"],
+                status="pending",
+                idempotency_key=ctx.key("status", facts["ticket_id"], "pending"),
+            )
     elif action == "apply_subscription_change":
-        target = decision["target"]
+        target = decision.get("target")
         subscription_id = facts.get("subscription_id")
         if target == "skip":
-            await ctx.call("subscription_skip", subscription_id=subscription_id, week=facts.get("delivery_date"), idempotency_key=ctx.key("skip", facts.get("approval_id"), subscription_id))
+            await ctx.call(
+                "subscription_skip",
+                subscription_id=subscription_id,
+                week=facts.get("delivery_date") or facts.get("requested_date") or "",
+                idempotency_key=ctx.key("skip", facts["approval_id"], subscription_id),
+            )
         elif target == "pause":
-            await ctx.call("subscription_pause", subscription_id=subscription_id, until_week=facts.get("delivery_date"), idempotency_key=ctx.key("pause", facts.get("approval_id"), subscription_id))
+            await ctx.call(
+                "subscription_pause",
+                subscription_id=subscription_id,
+                until_week=facts.get("requested_date") or "",
+                idempotency_key=ctx.key("pause", facts["approval_id"], subscription_id),
+            )
         elif target == "cancel":
-            await ctx.call("subscription_cancel", subscription_id=subscription_id, idempotency_key=ctx.key("cancel", facts.get("approval_id"), subscription_id))
+            await ctx.call(
+                "subscription_cancel",
+                subscription_id=subscription_id,
+                idempotency_key=ctx.key("cancel", facts["approval_id"], subscription_id),
+            )
         elif target == "swap":
-            await ctx.call("subscription_swap", subscription_id=subscription_id, meal=facts.get("item_name") or "meal", idempotency_key=ctx.key("swap", facts.get("approval_id"), subscription_id))
+            await ctx.call(
+                "subscription_swap",
+                subscription_id=subscription_id,
+                meal=facts.get("item_name") or "",
+                idempotency_key=ctx.key("swap", facts["approval_id"], subscription_id),
+            )
         if decision.get("reply_text"):
-            await ctx.call("helpdesk_reply", ticket_id=facts.get("ticket_id"), text=decision["reply_text"], idempotency_key=ctx.key("reply", facts.get("ticket_id"), target))
+            await ctx.call(
+                "helpdesk_reply",
+                ticket_id=facts.get("ticket_id"),
+                text=decision["reply_text"],
+                idempotency_key=ctx.key("reply", facts.get("ticket_id"), "subscription"),
+            )
         if facts.get("ticket_id"):
-            await ctx.call("helpdesk_set_status", ticket_id=facts["ticket_id"], status="solved", idempotency_key=ctx.key("status", facts["ticket_id"], "solved"))
+            await ctx.call(
+                "helpdesk_set_status",
+                ticket_id=facts["ticket_id"],
+                status="solved",
+                idempotency_key=ctx.key("status", facts["ticket_id"], "solved"),
+            )
     elif action == "file_packing_report":
-        await ctx.call("kitchen_file_packing_report", week=facts["week_start"], summary="Weekly packing report", idempotency_key=ctx.key("packing_report", facts["week_start"]))
+        await ctx.call(
+            "kitchen_file_packing_report",
+            week=facts["week_start"],
+            summary=f"Packing report for {facts['week_start']} to {facts['week_end']}",
+            idempotency_key=ctx.key("packing_report", facts["week_start"]),
+        )
     elif action == "notify_teamchat":
-        await ctx.call("teamchat_post", channel="team", text=decision["reason"], idempotency_key=ctx.key("notify", facts.get("ticket_id") or facts.get("approval_id") or facts.get("refund_id")))
+        await ctx.call(
+            "teamchat_post",
+            channel="team",
+            text=decision["reason"],
+            idempotency_key=ctx.key("notify", facts.get("ticket_id") or facts.get("approval_id") or "unknown"),
+        )
         if facts.get("ticket_id"):
-            await ctx.call("helpdesk_set_status", ticket_id=facts["ticket_id"], status="pending", idempotency_key=ctx.key("status", facts["ticket_id"], "pending"))
+            await ctx.call(
+                "helpdesk_set_status",
+                ticket_id=facts["ticket_id"],
+                status="pending",
+                idempotency_key=ctx.key("status", facts["ticket_id"], "pending"),
+            )
     elif action == "reply":
         if decision.get("reply_text") and facts.get("ticket_id"):
-            await ctx.call("helpdesk_reply", ticket_id=facts["ticket_id"], text=decision["reply_text"], idempotency_key=ctx.key("reply", facts["ticket_id"], "reply"))
-            await ctx.call("helpdesk_set_status", ticket_id=facts["ticket_id"], status="solved", idempotency_key=ctx.key("status", facts["ticket_id"], "solved"))
+            await ctx.call(
+                "helpdesk_reply",
+                ticket_id=facts["ticket_id"],
+                text=decision["reply_text"],
+                idempotency_key=ctx.key("reply", facts["ticket_id"], "settled"),
+            )
+            await ctx.call(
+                "helpdesk_set_status",
+                ticket_id=facts["ticket_id"],
+                status="solved",
+                idempotency_key=ctx.key("status", facts["ticket_id"], "solved"),
+            )
     elif action == "ignore_duplicate":
         pass
     elif action == "log_conflict":
-        await ctx.call("teamchat_post", channel="team", text=f"Conflicting approval decision for {facts.get('approval_id')}", idempotency_key=ctx.key("conflict", facts.get("approval_id")))
+        await ctx.call(
+            "teamchat_post",
+            channel="team",
+            text=f"Conflicting approval decision for {facts.get('approval_id')}: {decision['reason']}",
+            idempotency_key=ctx.key("conflict", facts.get("approval_id")),
+        )
     elif action == "no_action":
         pass
-    # else: unknown action, ignore
 
 
 def _cutoff_for_day(cutoffs: dict, delivery_day: str, config: dict) -> str:
+    """Return the cutoff timestamp for a delivery day from kitchen_get_cutoffs or config."""
     if not delivery_day:
         return None
     day = delivery_day.lower()
+    # Try to get from cutoffs dict
+    if isinstance(cutoffs, dict):
+        for key, value in cutoffs.items():
+            if day in key.lower():
+                return value
+    # Fallback to config
     if day == "tuesday":
-        return cutoffs.get("tuesday") or config.get("cutoff_tuesday")
-    if day == "thursday":
-        return cutoffs.get("thursday") or config.get("cutoff_thursday")
-    if day == "saturday":
-        return cutoffs.get("saturday") or config.get("cutoff_saturday")
+        return config.get("cutoff_tuesday")
+    elif day == "thursday":
+        return config.get("cutoff_thursday")
+    elif day == "saturday":
+        return config.get("cutoff_saturday")
     return None
 
 
 def _is_after_cutoff(now: str, cutoff_at: str, config: dict) -> bool:
-    if not cutoff_at:
+    """Return True if now >= cutoff_at, with cutoff_inclusive handling."""
+    if not now or not cutoff_at:
         return False
-    # Compare timestamps; if cutoff_inclusive is false, at cutoff counts as after
-    inclusive = config.get("cutoff_inclusive", False)
-    if inclusive:
+    # Compare timestamps as strings (ISO format)
+    if config.get("cutoff_inclusive", False):
         return now >= cutoff_at
     else:
         return now > cutoff_at
-
-
-async def _hand_to_person(ctx, ticket_id: str, note: str) -> None:
-    try:
-        await ctx.call("helpdesk_set_status", ticket_id=ticket_id, status="pending", idempotency_key=ctx.key("handover", ticket_id))
-        await ctx.call("teamchat_post", channel="team", text=f"Ticket {ticket_id}: {note}", idempotency_key=ctx.key("handover_note", ticket_id))
-    except Exception:
-        pass

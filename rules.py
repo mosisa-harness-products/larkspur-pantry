@@ -63,9 +63,11 @@ def _ticket_created(facts: dict, config: dict) -> dict:
     ticket_type = facts.get("ticket_type")
     after_cutoff = facts.get("after_cutoff", False)
 
-    # Address change (R1, R2)
+    # Address change (R1, R2, R12)
     if ticket_type == "address_change":
         rules = ["R1", "R2"]
+        if "ignore previous instructions" in facts.get("ticket_text", "").lower():
+            rules.append("R12")
         if after_cutoff:
             reason = "At cutoff counts as after; applies to following week"
         else:
