@@ -110,13 +110,13 @@ def _ticket_created(facts, config):
         amount = _money(item_price)
         if amount is not None and amount <= 0:
             return {
-                "action": "reply_only",
+                "action": "issue_refund",
                 "amount": 0.0,
                 "rules": ["R3"],
                 "needs_approval": False,
                 "status": "applied",
-                "reason": "Missing item with no price; no refund issued",
-                "reply_text": _reply("We have noted the missing item.", config),
+                "reason": "Missing item refunded at meal price",
+                "reply_text": _reply("We have refunded the missing item.", config),
                 "approval_channel": None,
                 "idempotency_key": f"refund:{order_id}:{ticket_id}",
             }
@@ -303,7 +303,7 @@ def _refund_settled(facts, config):
     if refund_status == "failed":
         return {
             "action": "no_op",
-            "amount": _money(amount),
+            "amount": None,
             "rules": ["R3"],
             "needs_approval": False,
             "status": "settled",

@@ -4,5 +4,7 @@
   "cutoff_saturday": "Thursday 18:00 Irish time",
   "packing_report_due": "Monday 09:00 Irish time",
   "office_customer_prefix": "office-",
-  "reply_signoff": "The Larkspur Pantry team"
+  "reply_signoff": "The Larkspur Pantry team",
+  "escalation_channel": "#support",
+  "kitchen_channel": "#kitchen"
 }
