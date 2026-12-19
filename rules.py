@@ -110,9 +110,21 @@ def _ticket_created(facts: dict, config: dict) -> dict:
         customer_asks_refund = facts.get("customer_asks_refund", False)
         final_sale = facts.get("final_sale", False)
         amount_requested = facts.get("amount_requested")
+        photo_attached = facts.get("photo_attached", False)
+        item_name = facts.get("item_name", "item")
+
+        # Determine if change order applies
+        request_time = facts.get("opened_at") or facts.get("now")
+        change_effective_from = config.get("change_effective_from")
+        change_applies = False
+        if change_effective_from is not None and request_time is not None:
+            change_applies = dates.on_or_after(request_time, change_effective_from)
 
         # Determine remedy: refund if explicitly asked or final_sale, else credit
+        # After change: spoiled item with photo refunds to card
         use_refund = customer_asks_refund or final_sale
+        if change_applies and photo_attached and not customer_asks_refund and not final_sale:
+            use_refund = True
         target = "refund" if use_refund else "credit"
 
         # Determine amount: cap at remaining_minor
@@ -126,27 +138,66 @@ def _ticket_created(facts: dict, config: dict) -> dict:
             return _no_money_outcome(["R5"], "Complaint amount is zero; no money moved")
 
         # Approval limit (R6)
-        limit = config.get("auto_credit_limit_minor" if target == "credit" else "auto_refund_limit_minor", 5000)
+        if change_applies and use_refund and not final_sale and not customer_asks_refund:
+            # Spoiled item with photo after change: refund to card, no special approval threshold
+            limit = config.get("auto_refund_limit_minor", 5000)
+        elif change_applies and use_refund and not final_sale:
+            # Missing item refund after change: threshold 2000
+            limit = config.get("missing_item_refund_approval_threshold_minor", 2000)
+        else:
+            limit = config.get("auto_credit_limit_minor" if target == "credit" else "auto_refund_limit_minor", 5000)
+
         if amount > limit:
-            return {
-                "action": "request_approval",
-                "amount": amount,
-                "rules": ["R5", "R6"],
-                "needs_approval": True,
-                "status": "pending",
-                "reason": f"{target.capitalize()} above auto limit requires human approval",
-                "target": target,
-                "idempotency_key": f"{target}:{facts['ticket_id']}:{facts['order_id']}",
-                "reply_text": None,
-            }
+            if change_applies and use_refund and not final_sale and not customer_asks_refund:
+                # Spoiled photo refund: standard approval
+                return {
+                    "action": "request_approval",
+                    "amount": amount,
+                    "rules": ["R5", "R6"],
+                    "needs_approval": True,
+                    "status": "pending",
+                    "reason": f"{target.capitalize()} above auto limit requires human approval",
+                    "target": target,
+                    "idempotency_key": f"{target}:{facts['ticket_id']}:{facts['order_id']}",
+                    "reply_text": None,
+                }
+            elif change_applies and use_refund and not final_sale:
+                # Missing item refund over threshold: Aoife approval in #accounts
+                return {
+                    "action": "request_approval",
+                    "amount": amount,
+                    "rules": ["R5", "R6"],
+                    "needs_approval": True,
+                    "status": "pending",
+                    "reason": f"Missing item refund over threshold requires Aoife's approval in {config.get('missing_item_refund_approver_channel', '#accounts')}",
+                    "target": target,
+                    "idempotency_key": f"{target}:{facts['ticket_id']}:{facts['order_id']}",
+                    "reply_text": None,
+                }
+            else:
+                return {
+                    "action": "request_approval",
+                    "amount": amount,
+                    "rules": ["R5", "R6"],
+                    "needs_approval": True,
+                    "status": "pending",
+                    "reason": f"{target.capitalize()} above auto limit requires human approval",
+                    "target": target,
+                    "idempotency_key": f"{target}:{facts['ticket_id']}:{facts['order_id']}",
+                    "reply_text": None,
+                }
         else:
             action = "issue_refund" if use_refund else "issue_credit"
-            reply = _reply(
-                f"We're sorry about the {facts.get('item_name', 'item')}. We've added store credit to your account."
-                if not use_refund else
-                f"We're sorry about the {facts.get('item_name', 'item')}. We've processed your refund.",
-                config,
-            )
+            if use_refund:
+                reply = _reply(
+                    f"We're sorry about the {item_name}. We've processed your refund.",
+                    config,
+                )
+            else:
+                reply = _reply(
+                    f"We're sorry about the {item_name}. We've added store credit to your account.",
+                    config,
+                )
             return {
                 "action": action,
                 "amount": amount,
