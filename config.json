@@ -1,9 +1,14 @@
 {
   "cutoff_tuesday": "Sunday 18:00 Irish time",
-  "cutoff_thursday": "Tuesday 18:00 Irish time",
+  "cutoff_thursday": "Tuesday 12:00 Irish time",
   "cutoff_saturday": "Thursday 18:00 Irish time",
   "approval_threshold_minor": 5000,
   "max_pause_skip_weeks": 4,
   "max_change_horizon_weeks": 8,
-  "packing_report_time": "Monday 09:00 Irish time"
+  "packing_report_time": "Monday 09:00 Irish time",
+  "change_effective_from": "2026-03-10T13:00:00Z",
+  "missing_item_approval_threshold_minor": 2000,
+  "missing_item_approval_channel": "#accounts",
+  "missing_item_approval_approver": "Aoife",
+  "old_missing_item_approval_threshold_minor": 30000
 }
