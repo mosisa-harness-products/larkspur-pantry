@@ -166,6 +166,9 @@ def _ticket_created(facts, config):
             return _escalate(["R2"], "Missing item amount not provided; escalate to a person.")
         if amt <= 0:
             return _no_money_outcome(["R2"], "Missing item refund amount is zero; no money moved.")
+        # R7: refund above 5000 minor units requires human approval
+        if amt > config.get("approval_threshold_minor", 5000):
+            return _request_approval(["R2", "R7"], amt, "Refund above 5000 minor units requires human approval.")
         # R13 change order: requests opened at or after change_effective_from
         request_time = facts.get("opened_at") or facts.get("now")
         if dates.on_or_after(request_time, config.get("change_effective_from")):
