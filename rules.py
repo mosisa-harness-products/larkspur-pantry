@@ -166,20 +166,21 @@ def _ticket_created(facts, config):
             return _escalate(["R2"], "Missing item amount not provided; escalate to a person.")
         if amt <= 0:
             return _no_money_outcome(["R2"], "Missing item refund amount is zero; no money moved.")
-        # R7: refund above 5000 minor units requires human approval
-        if amt > config.get("approval_threshold_minor", 5000):
-            return _request_approval(["R2", "R7"], amt, "Refund above 5000 minor units requires human approval.")
         # R13 change order: requests opened at or after change_effective_from
         request_time = facts.get("opened_at") or facts.get("now")
         if dates.on_or_after(request_time, config.get("change_effective_from")):
             threshold = config.get("missing_item_approval_threshold_minor", 2000)
             if amt > threshold:
                 return _request_approval(["R2", "R13"], amt, "Missing item refund over €20 needs Aoife approval in #accounts.")
+            if amt > config.get("approval_threshold_minor", 5000):
+                return _request_approval(["R2", "R7"], amt, "Refund above 5000 minor units requires human approval.")
             return _issue_refund(["R2", "R13"], amt, "Missing item refunded to card at meal price.")
         else:
             old_threshold = config.get("old_missing_item_approval_threshold_minor", 30000)
             if amt > old_threshold:
                 return _request_approval(["R2", "R13"], amt, "Missing item refund above old threshold requires human approval.")
+            if amt > config.get("approval_threshold_minor", 5000):
+                return _request_approval(["R2", "R7"], amt, "Refund above 5000 minor units requires human approval.")
             return _issue_refund(["R2", "R13"], amt, "Missing item refunded to card at meal price.")
 
     # Spoiled item: refund to card with photo after change, credit before
