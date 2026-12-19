@@ -1,1 +1,63 @@
-{}
+{
+ "approval.decided": {
+  "required": [
+   "already_processed",
+   "amount_minor",
+   "approval_id",
+   "decision",
+   "member_id",
+   "now",
+   "subject_id",
+   "target"
+  ],
+  "optional": [
+   "customer_id",
+   "is_office_customer",
+   "order_id",
+   "previous_decision",
+   "ticket_id",
+   "ticket_type"
+  ]
+ },
+ "refund.settled": {
+  "required": [
+   "amount_minor",
+   "now",
+   "order_id",
+   "refund_id",
+   "settled_at",
+   "ticket_id"
+  ],
+  "optional": [
+   "customer_id"
+  ]
+ },
+ "schedule.packing_report": {
+  "required": [
+   "now",
+   "week_start"
+  ],
+  "optional": []
+ },
+ "ticket.created": {
+  "required": [
+   "customer_id",
+   "is_office_customer",
+   "now",
+   "order_id",
+   "ticket_id",
+   "ticket_type"
+  ],
+  "optional": [
+   "amount_minor",
+   "cutoff_passed",
+   "delivery_day",
+   "duplicate_of_ticket_id",
+   "has_photo",
+   "meal_price_minor",
+   "payments_error",
+   "target_week_start",
+   "weeks_requested"
+  ]
+ }
+}
