@@ -10,10 +10,10 @@ def _money(value):
     return float(Decimal(str(value)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
 
 
-def _no_money_decision(rules, reason, status="solved", reply_text=None):
+def _no_money_decision(rules, reason, status="solved", reply_text=None, amount=0.0):
     return {
         "action": "no_money",
-        "amount": None,
+        "amount": amount,
         "rules": rules,
         "needs_approval": False,
         "status": status,
@@ -260,7 +260,7 @@ def _handle_ticket_created(facts, config):
         amount = _money(meal_price)
         if amount <= 0:
             return _no_money_decision(["R3"], "Missing item refund amount is zero; no money moved.", status="solved",
-                                      reply_text="We've noted your missing item. The Larkspur Pantry team")
+                                      reply_text="We've noted your missing item. The Larkspur Pantry team", amount=0.0)
         # Approval threshold R9
         if amount > config.get("approval_threshold_eur", 50.0):
             return _request_approval_decision(
@@ -303,7 +303,7 @@ def _handle_ticket_created(facts, config):
         amount = _money(meal_price)
         if amount <= 0:
             return _no_money_decision(["R4"], "Spoiled item credit amount is zero; no money moved.", status="solved",
-                                      reply_text="We've noted your spoiled item. The Larkspur Pantry team")
+                                      reply_text="We've noted your spoiled item. The Larkspur Pantry team", amount=0.0)
         # Approval threshold R9
         if amount > config.get("approval_threshold_eur", 50.0):
             return _request_approval_decision(
@@ -375,7 +375,7 @@ def _handle_approval_decided(facts, config):
 
     # If rejected: close ticket, no money
     if decision == "rejected":
-        return _close_ticket_decision(["R5"], "Approval rejected; no action taken.", status="closed")
+        return _no_money_decision(["R5"], "Approval rejected; no action taken.", status="closed", amount=0.0)
 
     # Approved: apply the stored action
     if target in ("refund", "credit"):
@@ -390,7 +390,7 @@ def _handle_approval_decided(facts, config):
         amount = _money(amount)
         if amount <= 0:
             return _no_money_decision(["R3", "R4"], "Approved money action amount is zero; no money moved.", status="solved",
-                                      reply_text="We've noted your request. The Larkspur Pantry team")
+                                      reply_text="We've noted your request. The Larkspur Pantry team", amount=0.0)
         if target == "refund":
             return _issue_refund_decision(
                 ["R3", "R5"],
